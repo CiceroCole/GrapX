@@ -45,10 +45,16 @@ class CaptureQueue(context: Context) {
 
     fun add(urls: List<String>): List<CaptureJob> {
         val jobs = list().toMutableList()
-        val known = jobs.map { it.postId }.toSet()
         for (url in urls) {
             val id = Regex("(\\d{15,20})").find(url)?.groupValues?.get(1) ?: continue
-            if (id in known) continue
+            val index = jobs.indexOfFirst { it.postId == id }
+            if (index >= 0) {
+                val old = jobs[index]
+                if (old.state == "done" || old.state == "failed") {
+                    jobs[index] = old.copy(state = "queued", error = null)
+                }
+                continue
+            }
             jobs.add(CaptureJob("device-" + id, id, url, "queued", null))
         }
         val n = limit()

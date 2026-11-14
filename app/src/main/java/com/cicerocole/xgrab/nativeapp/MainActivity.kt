@@ -1024,14 +1024,14 @@ fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Un
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
             else -> LocalImage(item.path, Modifier.fillMaxSize())
         }
-        Column(Modifier.align(Alignment.CenterEnd).padding(10.dp).offset(y = (if (item.isVideo) -80 else -20).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.align(Alignment.CenterEnd).padding(10.dp).offset(y = (if (item.isVideo) -80 else -40).dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TextButton(onClick = onAuthor, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) {
                 Text(item.author?.take(1) ?: "?", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = onFavorite, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text(if (item.favorite) "♥" else "♡", color = if (item.favorite) Color(0xFFFF496C) else Color.White, fontSize = 28.sp) }
             TextButton(onClick = onGender, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text(item.gender ?: "B/G", color = Color.White, fontSize = 21.sp) }
             TextButton(onClick = onStyle, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text(item.style ?: "R/C", color = Color.White, fontSize = 21.sp) }
-            TextButton(onClick = onShare, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text("分享", color = Color.White, fontSize = 14.sp) }
+            TextButton(onClick = onShare, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text("↗", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold) }
         }
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xAA000000)).padding(16.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
