@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -74,7 +75,7 @@ data class NativeMedia(
     val postUrl: String? = null,
     val createdAt: Long = 0L,
 ) {
-    val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v")
+    val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v", "ts")
     val isAudio get() = ext in setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus")
     val displayTitle get() = text?.takeIf { it.isNotBlank() } ?: filename
 }
@@ -159,8 +160,24 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
             CaptureProcessor.start(activity, cookies, repo)
         }
     }
+    var importRevision by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, repo) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            // Initial catalog display remains fast; imports run on IO while in foreground.
+            kotlinx.coroutines.delay(1500)
+            while (true) {
+                try {
+                    val changed = withContext(Dispatchers.IO) { repo.syncImportsIfChanged() }
+                    if (changed) importRevision++
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                } catch (e: Exception) { NativeDiag.failure(activity, "catalog.sync.failed", e) }
+                kotlinx.coroutines.delay(60_000)
+            }
+        }
+    }
     val captureRevision by CaptureProcessor.revision.collectAsState()
-    LaunchedEffect(reloadKey, captureRevision) {
+    LaunchedEffect(reloadKey, captureRevision, importRevision) {
         NativeDiag.log(activity, "catalog.load.start")
         loading = true
         runCatching {

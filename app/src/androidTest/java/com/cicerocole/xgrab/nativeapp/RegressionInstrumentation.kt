@@ -14,7 +14,8 @@ import java.util.zip.ZipFile
 
 /** Uses isolated private files/preferences; never changes the user's catalog. */
 class RegressionInstrumentation : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private var audit = false
+    override fun onCreate(arguments: Bundle?) { audit = arguments?.getString("phoneAudit") == "true"; super.onCreate(arguments); start() }
     override fun onStart() {
         val result = Bundle()
         val passed = ArrayList<String>()
@@ -27,6 +28,11 @@ class RegressionInstrumentation : Instrumentation() {
             override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("regression.$name", mode)
         }
         fun test(name: String, block: () -> Unit) { block(); passed.add(name) }
+        if (audit) {
+            val host = startActivitySync(android.content.Intent().setClassName(targetContext.packageName, "com.cicerocole.xgrab.nativeapp.AuditActivity").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            try { auditPhone(ctx, root) } finally { runOnMainSync { host.finish() } }
+            return
+        }
         try {
             ctx.getSharedPreferences("xgrab.capture.queue", 0).edit().clear().commit()
             ctx.getSharedPreferences("xgrab.storage", 0).edit().clear().putString("mode", "private").commit()
@@ -58,7 +64,8 @@ class RegressionInstrumentation : Instrumentation() {
                 saveMediaDownload("new data".byteInputStream(), file, 8); check(file.readText() == "new data")
             }
             val rules = GroupRuleStore(File(root, "groups.json"))
-            val repo = NativeRepository(ctx, rules, PostRuleStore(File(root, "posts.json")), File(root, "sync.json"))
+            val posts = PostRuleStore(File(root, "posts.json"))
+            val repo = NativeRepository(ctx, rules, posts, File(root, "sync.json"))
             val mediaRoot = File(repo.storageRoot(), ".auto_include").apply { mkdirs() }
             test("Gallery fallback matching and numeric order") {
                 val matcher = GalleryMatcher(listOf(GroupRule("specific", "", ".media", true, "suffix", "_never$"), GroupRule("fallback", "", "", true, "suffix", "_p\\d+(?:_[^/]*)?$")))
@@ -156,6 +163,38 @@ class RegressionInstrumentation : Instrumentation() {
                 check(media.size==16003 && filteredForPlayback(media,PlayFilter()).size==16003)
                 result.putLong("catalogLoadAndFilterMs",(System.nanoTime()-start)/1_000_000)
             }
+            test("Real filename shapes and metadata boundaries") {
+                val a = analyzeMediaName("/x/.media/0328_128709550_p22.png")
+                check(a.postId == "128709550" && a.author == null)
+                val b = analyzeMediaName("/x/.media/116499156_p0_master1200.jpg")
+                check(b.postId == "116499156" && b.author == null)
+                val shaft = analyzeMediaName("/x/.auto_include/ShaftImages/Artwork_147530162_p10.jpg")
+                check(shaft.postUrl == "https://www.pixiv.net/artworks/147530162")
+                val x = analyzeMediaName("/x/.media/Author_@handle_name_910031516746514432_legacy_p1.mp4")
+                check(x.author == "Author" && x.authorId == "handle_name" && x.postId == "910031516746514432")
+                check(analyzeMediaName("/x/.media/Video_1756359067563.mp4").postId == null)
+                check(analyzeMediaName("/x/.media/1756359067563.jpg").postId == null)
+                check(posts.resolve("/x/.media/0328_128709550_p22.png", ".media", "0328_128709550_p22.png")?.first == "128709550")
+                check(posts.resolve("/x/.media/1756359067563.jpg", ".media", "1756359067563.jpg") == null)
+                val eh = File(root,"EhViewer/4230104-Example [Artist]").apply { mkdirs() }
+                val path = File(eh,"00000001.webp").path
+                check(analyzeMediaName(path).postUrl == null)
+                File(eh,".ehviewer").writeText("VERSION\n20260101\n4230104\n012345abcd\n")
+                check(analyzeMediaName(path).postUrl == "https://e-hentai.org/g/4230104/012345abcd/")
+                check(mediaKind("ts") == "V")
+            }
+            test("Existing catalog discovers local additions without duplicate import") {
+                val file = File(repo.localMediaDir(),"Author_@example_910031516746514400.mp4").apply { parentFile?.mkdirs(); writeText("fixture") }
+                check(repo.syncImportsIfChanged())
+                check(!repo.syncImportsIfChanged())
+                val imported = repo.loadMedia().single { it.path == file.path }
+                check(imported.author == "Author" && imported.postUrl == "https://x.com/i/status/910031516746514400")
+                repo.updateMeta(imported.id,"G","R",true)
+                File(repo.localMediaDir(),"Extra_@example_910031516746514401.mp4").writeText("fixture2")
+                check(repo.syncImportsIfChanged())
+                val again = repo.loadMedia().single { it.path == file.path }
+                check(again.favorite && again.gender == "G" && again.style == "R")
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }
@@ -167,4 +206,46 @@ class RegressionInstrumentation : Instrumentation() {
             finish(Activity.RESULT_CANCELED,result)
         } finally { root.deleteRecursively() }
     }
+    private fun auditPhone(ctx: Context, root: File) {
+        val result = Bundle()
+        try {
+            val shared = File(android.os.Environment.getExternalStorageDirectory(), "Download/xgrab")
+            val copy = File(root,"phone-copy.db")
+            File(shared,"xgrab-local.db").copyTo(copy)
+            val groups = File(root,"phone-groups.json").also { File(shared,"group-rules.json").copyTo(it) }
+            val posts = File(root,"phone-posts.json").also { File(shared,"post-rules.json").copyTo(it) }
+            ctx.getSharedPreferences("xgrab.storage",0).edit().clear().putString("mode","shared").commit()
+            val repo = NativeRepository(ctx,GroupRuleStore(groups),PostRuleStore(posts),File(shared,"sync-folders.json"),copy)
+            fun rows(): Map<String,JSONObject> = repo.openDb().use { db -> buildMap {
+                for(t in listOf("local_media","auto_media")) db.rawQuery("SELECT id,payload FROM $t",null).use { c -> while(c.moveToNext()) put("$t|"+c.getLong(0),JSONObject(c.getString(1))) }
+            } }
+            val before = rows()
+            val start = System.nanoTime()
+            repo.scanAutoInclude()
+            val after = rows()
+            var preserved = 0
+            for((id,old) in before) {
+                val next = after[id] ?: continue
+                for(k in listOf("favorite","gender","style","created_at","text")) {
+                    if(!old.isNull(k) && old.optString(k).isNotBlank()) check(old.get(k)==next.get(k)) { "existing metadata changed: $k" }
+                }
+                preserved++
+            }
+            result.putInt("beforeRows",before.size); result.putInt("afterRows",after.size)
+            result.putInt("preservedRows",preserved)
+            result.putLong("scanMs",(System.nanoTime()-start)/1_000_000)
+            val auto = after.filterKeys { it.startsWith("auto_media|") }.values
+            for(source in listOf("ShaftImages","X","EhViewer")) {
+                val selected = auto.filter { it.getString("path").contains("/.auto_include/$source/") }
+                result.putString(source,"rows="+selected.size+" postId="+selected.count { it.optString("post_id").isNotBlank() }+" url="+selected.count { !it.isNull("post_url") && it.optString("post_url").isNotBlank() })
+            }
+            result.putInt("visible",repo.loadMedia().size)
+            repo.scanAutoInclude()
+            check(rows().size == after.size) { "second scan created duplicates" }
+            result.putString("status","PASS full phone catalog copy; metadata retained; second scan idempotent")
+            finish(Activity.RESULT_OK,result)
+        } catch(e: Throwable) { result.putString("failure",android.util.Log.getStackTraceString(e)); finish(Activity.RESULT_CANCELED,result)
+        } finally { root.deleteRecursively() }
+    }
+
 }

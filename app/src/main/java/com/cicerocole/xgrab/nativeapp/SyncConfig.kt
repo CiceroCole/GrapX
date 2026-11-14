@@ -45,7 +45,7 @@ class SyncConfigStore {
                 }
             }
         }
-        if (out.isEmpty()) {
+        if (!file.isFile) {
             out.add(SyncConfig("auto-include", "自动导入", "/storage/emulated/0/Download/xgrab/.auto_include", true, true, "^(?<title>.+?)(?:_p(?<media_index>\\d+))?$", "suffix", "_p\\d+$", ""))
             out.add(SyncConfig("preset-pixiv", "Pixiv", "/storage/emulated/0/Download/xgrab/.auto_include/pixiv", false, true, "^(?<title>.+?)(?:_p(?<media_index>\\d+))?$", "suffix", "_p\\d+$", "https://www.pixiv.net/artworks/{pid}"))
             out.add(SyncConfig("preset-ehviewer", "EhViewer", "/storage/emulated/0/Download/xgrab/.auto_include/EhViewer", false, true, "^(?<title>.+)$", "folder", "", "https://e-hentai.org/g/{post_id}/"))

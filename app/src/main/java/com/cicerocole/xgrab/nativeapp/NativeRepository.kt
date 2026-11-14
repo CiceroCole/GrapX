@@ -19,12 +19,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 private val MEDIA_EXT = setOf(
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic",
-    "mp4", "mov", "webm", "mkv", "m4v",
+    "mp4", "mov", "webm", "mkv", "m4v", "ts",
     "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus",
 )
 
 fun mediaKind(ext: String): String = when (ext.lowercase()) {
-    "mp4", "mov", "webm", "mkv", "m4v" -> "V"
+    "mp4", "mov", "webm", "mkv", "m4v", "ts" -> "V"
     "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus" -> "A"
     else -> "P"
 }
@@ -50,7 +50,9 @@ class NativeRepository(
     private val groupStore: GroupRuleStore = GroupRuleStore(),
     private val postStore: PostRuleStore = PostRuleStore(),
     private val syncFile: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/sync-folders.json"),
+    private val databaseOverride: File? = null,
 ) {
+    companion object { private val scanLock = Any() }
     private data class FolderSpec(
         val path: File,
         val recursive: Boolean,
@@ -69,7 +71,7 @@ class NativeRepository(
     fun sharedDbFile(): File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/xgrab-local.db")
     fun privateDbFile(): File = activity.getDatabasePath("xgrab-local.db")
 
-    fun dbFile(): File = if (storageMode() == "shared") sharedDbFile() else privateDbFile()
+    fun dbFile(): File = databaseOverride ?: if (storageMode() == "shared") sharedDbFile() else privateDbFile()
 
     fun storageRoot(): File {
         return if (storageMode() == "shared") {
@@ -151,7 +153,7 @@ class NativeRepository(
         return root.walkTopDown().count { it.isFile }
     }
 
-    fun localFileCount(): Int = localMediaDir().listFiles()?.count { it.isFile } ?: 0
+    fun localFileCount(): Int = localMediaDir().takeIf { it.isDirectory }?.walkTopDown()?.count { it.isFile } ?: 0
 
     fun localMediaDir(): File {
         val root = if (storageMode() == "shared") {
@@ -260,16 +262,129 @@ class NativeRepository(
         return out
     }
 
-    fun scanAutoInclude(): Int {
+    private fun importSignature(): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        fun add(value: String) { digest.update(value.toByteArray()); digest.update(0.toByte()) }
+        add("name-parser-v2")
+        for (config in listOf(syncFile, groupStore.file, postStore.file)) add(if(config.isFile) config.readText() else "missing:" + config.path)
+        val roots = (readFolders().map { it.path } + localMediaDir()).distinctBy { it.absolutePath }
+        for (root in roots) {
+            add(root.absolutePath)
+            if(root.isDirectory) root.walkTopDown().onEnter { it == root || !it.name.startsWith(".") }
+                .filter { it.isFile }.forEach { add(it.absolutePath + "|" + it.length() + "|" + it.lastModified()) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun syncImportsIfChanged(): Boolean = synchronized(scanLock) {
+        val signature = importSignature()
+        if (prefs.getString("import_signature", null) == signature) return@synchronized false
+        scanAutoInclude()
+        prefs.edit().putString("import_signature", signature).apply()
+        true
+    }
+
+    fun scanAutoInclude(): Int = synchronized(scanLock) {
+        // .media is owned by the app: discover orphan files as well as configured imports.
+        val localAdded = scanLocalMedia()
+        val count = scanConfiguredFolders()
+        val updated = enrichExistingMetadata()
+        NativeDiag.log(activity, "catalog.sync.done", "local_added=$localAdded metadata_updated=$updated auto_groups=$count")
+        count
+    }
+
+    private fun applyNameMetadata(obj: JSONObject, path: String) {
+        val info = analyzeMediaName(path)
+        val resolved = postStore.resolve(path, File(path).parentFile?.name.orEmpty(), File(path).name)
+        val id = resolved?.first ?: info.postId
+        val url = resolved?.second ?: info.postUrl
+        if (id != null) obj.put("post_id", id)
+        if (url != null) obj.put("post_url", url)
+        if (obj.optText("author_name") == null && info.author != null) obj.put("author_name", info.author)
+        if (obj.optText("author_id") == null && info.authorId != null) obj.put("author_id", info.authorId)
+        if (obj.optText("text") == null && info.title != null) obj.put("text", info.title)
+        if (obj.optText("gender") == null && info.gender != null) obj.put("gender", info.gender)
+        if (obj.optText("style") == null && info.style != null) obj.put("style", info.style)
+    }
+
+    private fun enrichExistingMetadata(): Int {
+        var count = 0
+        openDb().use { db ->
+            db.beginTransaction()
+            try {
+                for (table in listOf("local_media", "auto_media")) {
+                    val updates = ArrayList<Pair<Long, String>>()
+                    db.rawQuery("SELECT id,payload FROM $table", null).use { c -> while(c.moveToNext()) {
+                        val raw = c.getString(1)
+                        val obj = JSONObject(raw)
+                        applyNameMetadata(obj, obj.getString("path"))
+                        val updated = obj.toString()
+                        if (updated != JSONObject(raw).toString()) updates.add(c.getLong(0) to updated)
+                    } }
+                    for ((id, payload) in updates) {
+                        db.execSQL("UPDATE $table SET payload=? WHERE id=?", arrayOf<Any>(payload, id))
+                        count++
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        return count
+    }
+
+    private fun scanLocalMedia(): Int {
+        val root = localMediaDir()
+        if (!root.isDirectory) return 0
+        var added = 0
+        openDb().use { db ->
+            val known = HashSet<String>()
+            for (table in listOf("local_media", "auto_media")) {
+                db.rawQuery("SELECT payload FROM $table", null).use { c -> while(c.moveToNext()) {
+                    val obj = JSONObject(c.getString(0))
+                    known.add(obj.optString("path"))
+                    obj.optJSONArray("gallery")?.let { pages -> for(i in 0 until pages.length()) known.add(pages.getString(i)) }
+                } }
+            }
+            db.beginTransaction()
+            try {
+                root.walkTopDown().onEnter { it == root || !it.name.startsWith(".") }
+                    .filter { it.isFile && mediaExt(it.name) in MEDIA_EXT && it.absolutePath !in known }
+                    .forEach { file ->
+                        val path = file.absolutePath
+                        var id = stableMediaId(path)
+                        // Stable IDs are 32-bit hashes; don't overwrite an unrelated record on collision.
+                        while (db.rawQuery("SELECT 1 FROM local_media WHERE id=? UNION ALL SELECT 1 FROM auto_media WHERE id=?", arrayOf(id.toString(), id.toString())).use { it.moveToFirst() }) id--
+                        val obj = JSONObject().apply {
+                            put("id", id); put("origin", "local"); put("path", path); put("uri", Uri.fromFile(file).toString())
+                            put("filename", file.name); put("ext", mediaExt(path)); put("category", mediaKind(mediaExt(path)))
+                            put("size", file.length()); put("created_at", file.lastModified()); put("favorite", false)
+                            put("gallery", JSONArray())
+                        }
+                        applyNameMetadata(obj, path)
+                        db.execSQL("INSERT INTO local_media(id,path,payload) VALUES(?,?,?)", arrayOf(id,path,obj.toString()))
+                        known.add(path); added++
+                    }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        return added
+    }
+
+    private fun scanConfiguredFolders(): Int {
         val folders = readFolders()
         if (folders.isEmpty()) return 0
         val allRoots = folders.map { it.path.absolutePath }
+        val unreadableRoots = HashSet<String>()
         val matcher = GalleryMatcher(groupStore.load())
         val groups = LinkedHashMap<String, MutableList<File>>()
         for (spec in folders) {
             val nested = allRoots.filter { it != spec.path.absolutePath && it.startsWith(spec.path.absolutePath + "/") }
             val files = ArrayList<File>()
             spec.path.walkTopDown()
+                .onFail { _, error ->
+                    unreadableRoots.add(spec.path.absolutePath)
+                    NativeDiag.failure(activity, "catalog.scan.unreadable", error)
+                }
                 .onEnter { dir ->
                     dir == spec.path || (!dir.name.startsWith(".") && (spec.recursive || dir.parentFile == spec.path))
                 }
@@ -341,6 +456,7 @@ class NativeRepository(
                     put("local", true)
                     if (!has("created_at")) put("created_at", first.lastModified().takeIf { it > 0L } ?: now)
                 }
+                applyNameMetadata(obj, path)
                 val values = android.content.ContentValues().apply {
                     put("id", id)
                     put("path", path)
@@ -355,7 +471,7 @@ class NativeRepository(
                 val stale = ArrayList<Long>()
                 while (c.moveToNext()) {
                     val path = c.getString(1)
-                    if (allRoots.any { path.startsWith(it + "/") } && path !in scanned) stale.add(c.getLong(0))
+                    if (allRoots.any { path.startsWith(it + "/") } && unreadableRoots.none { path.startsWith(it + "/") } && path !in scanned) stale.add(c.getLong(0))
                 }
                 for (id in stale) db.delete("auto_media", "id=?", arrayOf(id.toString()))
             }
@@ -398,6 +514,7 @@ class NativeRepository(
             put("style", JSONObject.NULL)
             put("text", post.text.ifBlank { JSONObject.NULL })
             put("author_name", post.author.ifBlank { JSONObject.NULL })
+            put("author_id", post.screen.ifBlank { JSONObject.NULL })
             put("gallery", gallery)
             put("favorite", false)
             put("size", usable.sumOf { it.length() })
