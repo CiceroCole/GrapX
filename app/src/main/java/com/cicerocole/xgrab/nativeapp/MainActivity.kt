@@ -420,15 +420,22 @@ fun MediaGrid(
                     }
                 }
             }
-            Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("ALL" to "性别", "B" to "B", "G" to "G").forEach { (key, label) ->
-                    TextButton(onClick = { onFilterChange(filter.copy(gender = key)) }) { Text(if (filter.gender == key) "● " + label else label, color = if (filter.gender == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("性别", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(end = 2.dp))
+                listOf("ALL" to "全部", "B" to "B", "G" to "G").forEach { (key, label) ->
+                    TextButton(onClick = { onFilterChange(filter.copy(gender = key)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (filter.gender == key) "● " + label else label, color = if (filter.gender == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
-                listOf("ALL" to "风格", "R" to "R", "C" to "C").forEach { (key, label) ->
-                    TextButton(onClick = { onFilterChange(filter.copy(style = key)) }) { Text(if (filter.style == key) "● " + label else label, color = if (filter.style == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("风格", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(end = 2.dp))
+                listOf("ALL" to "全部", "R" to "R", "C" to "C").forEach { (key, label) ->
+                    TextButton(onClick = { onFilterChange(filter.copy(style = key)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (filter.style == key) "● " + label else label, color = if (filter.style == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("排序", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(end = 2.dp))
                 listOf("time" to "时间", "size" to "大小", "duration" to "时长").forEach { (key, label) ->
-                    TextButton(onClick = { onFilterChange(filter.copy(order = key)) }) { Text(if (filter.order == key) "● " + label else label, color = if (filter.order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(filter.copy(order = key)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (filter.order == key) "● " + label else label, color = if (filter.order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
