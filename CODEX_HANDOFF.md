@@ -1,0 +1,401 @@
+# GrabX / xgrab-native 交接与问题清单
+
+> 这份文件只记录用户需求、可观察现象、复现路径和项目结构，**不预设根因，也不把任何已有改动当成已验证的修复**。
+> Codex 接手时请自己运行、抓日志、复现、定位、修复，并以实际行为为准。
+
+## 1. 项目位置
+
+```text
+项目根目录：
+/home/cicerocole/Drug/xgrab
+
+原生 Android 项目：
+/home/cicerocole/Drug/xgrab/xgrab-native
+
+包名：
+com.cicerocole.xgrab
+
+Debug 包名：
+com.cicerocole.xgrab.native
+
+当前应用名：
+GrabX
+
+默认共享数据目录：
+/storage/emulated/0/Download/xgrab
+
+默认数据库：
+/storage/emulated/0/Download/xgrab/xgrab-local.db
+```
+
+## 2. 技术栈
+
+- Kotlin
+- Jetpack Compose Material3
+- Media3 ExoPlayer
+- Android SQLite
+- SharedPreferences
+- FileProvider
+- ZipOutputStream
+- Android 26+
+- 当前版本：`2.0.0-native`
+- Release 使用项目现有签名配置；不要改包名，否则会丢失已有安装数据。
+
+## 3. 目录结构
+
+```text
+xgrab-native/
+├── app/
+│   ├── build.gradle.kts
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── java/com/cicerocole/xgrab/nativeapp/
+│       │   ├── MainActivity.kt          # Compose 页面、媒体库、播放、设置、筛选、图集
+│       │   ├── NativeRepository.kt      # SQLite、媒体加载、扫描、图集分组、元数据
+│       │   ├── GroupRules.kt            # 作品集分组规则存储与匹配
+│       │   ├── PostRules.kt             # 原帖解析规则存储与匹配
+│       │   ├── CaptureQueue.kt          # 下载任务队列、CaptureProcessor、X 下载流程
+│       │   ├── XClient.kt               # X GraphQL 解析与媒体下载
+│       │   ├── SyncConfig.kt            # 自动导入目录配置
+│       │   ├── PlaybackPrefs.kt         # 播放筛选与最后播放位置
+│       │   ├── BackupZip.kt             # 媒体备份 ZIP
+│       │   ├── DatabaseBackup.kt        # 数据库导入/导出/合并
+│       │   ├── SelectionZip.kt          # 媒体多选导出 ZIP
+│       │   ├── CookieStore.kt / Diag.kt
+│       │   └── ...
+│       └── res/
+├── gradle/
+├── gradlew
+├── gradlew.bat
+├── PARITY.md
+├── TEST_REPORT.md
+└── CODEX_HANDOFF.md
+```
+
+## 4. 数据与配置
+
+```text
+Download/xgrab/xgrab-local.db        SQLite 主库
+Download/xgrab/.media/               本地媒体
+Download/xgrab/.auto_include/        自动导入媒体
+Download/xgrab/group-rules.json      作品集分组规则
+Download/xgrab/post-rules.json       原帖解析规则
+Download/xgrab/sync-folders.json     自动导入目录
+Download/xgrab/cookies.txt           X Cookie（首次可导入）
+Download/xgrab/xgrab-selection-*.zip 多选导出
+```
+
+SQLite 表：
+
+```text
+local_media(id INTEGER PRIMARY KEY, path TEXT, payload TEXT)
+auto_media(id INTEGER PRIMARY KEY, path TEXT, payload TEXT)
+moves(id INTEGER PRIMARY KEY, payload TEXT)
+app_state(key TEXT PRIMARY KEY, value TEXT)
+```
+
+payload 为 JSON，常见字段：
+
+```text
+id, origin, post_id, post_url, media_index, path, uri, filename,
+ext, category, gender, style, text, author_name, gallery,
+favorite, size, duration, created_at
+```
+
+注意：`auto_media` 实际没有 `post_id` 列，只有 `id/path/payload`。不要按未确认的列名写 SQL。
+
+## 5. 构建
+
+```bash
+export HOME=/home/cicerocole/Drug/xgrab/.home
+export ANDROID_HOME=/home/cicerocole/Drug/xgrab/.android-sdk
+export ANDROID_SDK_ROOT=$ANDROID_HOME
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
+export ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+export GRADLE_USER_HOME=/home/cicerocole/Drug/xgrab/.gradle
+cd /home/cicerocole/Drug/xgrab/xgrab-native
+./gradlew :app:assembleRelease
+```
+
+输出：
+
+```text
+xgrab-native/app/build/outputs/apk/release/app-release.apk
+```
+
+当前可安装包副本：
+
+```text
+/home/cicerocole/Drug/xgrab/GrabX-2.0.0-native.apk
+```
+
+## 6. 用户需求
+
+### 6.1 原生重构与兼容
+
+- 把 Expo/React Native 版 xgrab 重构为原生 Android Kotlin/Compose。
+- 保持 `Download/xgrab` 数据目录和 `xgrab-local.db` 兼容。
+- 尽量保留已有媒体、收藏、分类、任务和数据库内容。
+- 不因升级清空数据。
+
+### 6.2 图集 / 作品集
+
+- 同一作品集的多页图片在媒体库只显示为一个条目。
+- 播放时从第一张开始，左右滑动浏览全部页面。
+- 底部信息栏显示**当前页**，滑动后文件名、页码、作者等信息同步更新。
+- 需要支持多种命名方式：
+  - `作者_帖子ID_多p后缀`，例如 `0328_128709550_p22.png`
+  - `帖子id_多p_作者名称`，例如 `116499156_p0_master1200.jpg`
+  - 纯 `_p0/_p1/...`
+  - 文件夹即作品集
+  - 正则捕获作品 ID
+- 分组规则必须是**多条独立规则**，每条有：
+  - 名称
+  - 路径范围
+  - 启用/停用
+  - 模式：多页后缀 / 文件夹 / 正则捕获
+  - 正则
+- 设置里可以新增、编辑、删除、启停多条规则。
+- 已知默认规则：Pixiv 多页、Pixiv `_pN_作者`、X 推文目录、EhViewer 画廊目录、Shaft 多页，以及可选的通用规则。
+- 自动导入目录只负责“扫描哪个文件夹”，不应该在自动导入弹窗里配置作品集区分方式。
+
+### 6.3 原帖解析 / 媒体分析
+
+- 原帖解析规则要放在作品集分组规则后面。
+- 作品集分组 + 原帖解析合并为一个设置大项：**媒体分析**。
+- 原帖规则支持：
+  - 路径范围
+  - 正则
+  - URL 模板，使用 `{post_id}`
+  - 启用/停用
+  - 多条规则
+- 默认应覆盖 X、Pixiv、EhViewer 以及本地 Pixiv 媒体。
+
+### 6.4 媒体库
+
+- 筛选与播放页筛选同步。
+- 筛选条件：
+  - 类型：全部 / 图片 / 视频 / 音频 / 收藏
+  - 性别：全部 / B / G
+  - 风格：全部 / R / C
+  - 排序：时间 / 大小 / 时长
+  - 模式：默认 / 收藏 / 未分类 / 随机
+- 筛选支持收起/展开：
+  - 收起时只有一行，每一项是下拉列表。
+  - 展开时是完整多行筛选。
+- 排序选项单独成行，不能和性别/风格挤在一行导致截断。
+- 排序规则：
+  - 时间按获取/下载时间排序，不按媒体 ID。
+  - 再次点击当前排序字段，切换正序/逆序。
+  - 默认：时间从新到旧、大小从大到小、时长从长到短。
+  - 当前字段显示 ↑ / ↓。
+  - 用户示例：`时间↓` 表示从旧到新。
+- 长按进入多选：
+  - 分类
+  - 删除
+  - 分享
+  - 导出 ZIP
+- 媒体库和播放页的筛选、排序、方向共享同一状态，并持久化。
+
+### 6.5 播放页
+
+- 右侧操作栏不能太高。
+- 右侧必须有分享功能，图标使用 `↗`，不要文字“分享”。
+- 右侧操作栏不能遮挡视频进度条。
+- 图集左右滑动时，左下角文件名/页码/作者实时更新。
+- 视频/音频离开当前页后不能继续出声，不能出现上一页/下一页串音。
+
+### 6.6 采集 / 下载
+
+- 提交 X 链接后应有明确状态变化：
+  - 已加入队列
+  - 排队
+  - 下载中
+  - 已入库
+  - 失败 + 原因
+- 提交后不能出现“界面显示已加入，但任务列表没有变化、没有下载”的情况。
+- 已入库任务再次提交时，用户期望能够重新下载/重新处理，而不是静默跳过。
+- 提交下载不能闪退。
+- 下载完成后媒体应出现在媒体库。
+- X 链接可能带 `/video/1?a=...` 等后缀，需要正确解析帖子 ID。
+
+### 6.7 设置与数据管理
+
+- 设置页面不能因为同步统计文件数量而卡顿；文件统计应异步。
+- 自动导入配置只添加目录。
+- 数据库导出/导入合并。
+- 媒体备份 ZIP 导入只增不覆盖。
+- 存储模式切换/数据库迁移需要保留数据。
+- 诊断日志导出可用。
+
+### 6.8 应用名
+
+- 应用显示名必须是 **GrabX**（不是 GrapX）。
+- 包名保持 `com.cicerocole.xgrab`，以便覆盖安装。
+- 启动器名称通过 `res/values/strings.xml` 的 `app_name` 控制。
+
+## 7. 已反馈问题（按现象记录，不代表根因）
+
+### 7.1 图集没有合并
+
+- 用户文件名示例：
+  - `0328_128709550_p22.png`
+  - `116499156_p0_master1200.jpg`
+- 现象：媒体库中这些页面仍然分别显示。
+- 期望：同一作品只显示一个条目，播放页可翻页。
+- 需要自己确认实际路径、文件名、数据库 payload、分组规则是否命中，不能只根据设置页文字判断。
+
+### 7.2 提交下载没有反应 / 没有下载
+
+- 采集页粘贴 X 链接，点击“提交下载”后没有可见下载。
+- 用户截图里任务列表全是“已入库”。
+- 可能需要检查：
+  - 链接解析
+  - 重复任务处理
+  - Cookie
+  - 队列状态
+  - 下载器是否真正开始
+- 不要预设“已入库任务被跳过”就是唯一原因；以复现日志为准。
+
+### 7.3 提交下载后闪退
+
+- 用户多次反馈提交下载后闪退，最近一次反馈仍未确认解决。
+- 必须自己抓最新设备 logcat / crash buffer，不要假设旧版本堆栈仍适用。
+- 关注提交点击、队列写入、后台下载线程、下载完成后的数据库/扫描/媒体刷新链路。
+- 任何后台异常都不应该直接杀死应用；但也不要只加 `catch` 掩盖真实失败，必须保留可诊断错误。
+
+### 7.4 播放视频/音频串音
+
+- 播放视频时，偶尔会听到上一个或下一个媒体的声音。
+- 期望：只有当前页媒体发声；离屏页必须暂停/释放。
+- 需要验证纵向翻页、快速连续滑动、页面保留在 composition 中的情况。
+
+### 7.5 右侧操作栏位置和分享
+
+- 用户反馈右侧栏太高。
+- 分享不能显示“分享”文字，必须是 `↗` 图标。
+- 图标不能被底部信息栏裁掉。
+- 视频页不能遮挡进度条。
+- 需要同时在图片/视频/音频页面验证。
+
+### 7.6 图集页码/文件名不更新
+
+- 左右滑动图集后，底部仍然显示第一页文件名。
+- 期望：当前页文件名、页码、作者同步。
+- 注意页码指示器和底部信息栏都要更新。
+
+### 7.7 时间排序
+
+- 用户要求“时间”按获取/下载时间排序，而不是媒体 ID。
+- 如果没有明确时间字段，需要决定可靠的回退来源，并在文档/代码中说明。
+- 不要只按 `id DESC`。
+
+### 7.8 排序方向
+
+- 当前排序字段再次点击必须切换正/逆序。
+- 默认方向和箭头语义按用户定义：
+  - `时间 ↑` = 从新到旧
+  - `时间 ↓` = 从旧到新
+  - 大小、时长同理。
+- 切换字段时恢复该字段默认方向。
+
+### 7.9 筛选收起/展开
+
+- 收起时只有一行，每一项是下拉列表。
+- 展开时保留完整多行筛选。
+- 窄屏不能截断选项。
+- 筛选状态在媒体库和播放页共享。
+
+### 7.10 设置卡顿
+
+- 设置页曾因同步统计 5000+ 文件而卡顿。
+- 文件统计必须异步，不能阻塞 Compose 主线程。
+- 启动媒体列表也应先显示数据，再做文件校验。
+
+## 8. 当前源码中已存在的相关改动
+
+这些是代码事实，不代表已修复或根因：
+
+- `MainActivity.kt`
+  - 共享筛选状态在 `XgrabApp` 层。
+  - 媒体库筛选支持收起/展开。
+  - 播放页筛选使用 `PlayFilter`。
+  - 图集 `GalleryImage` 支持滑动回调。
+  - 右侧操作栏包含分享入口。
+  - `VideoView` / `AudioPlayer` 接收 `active` 参数。
+- `GroupRules.kt`
+  - 多条作品集规则，JSON 存储。
+  - 默认规则包含 `_pN`、`_pN_作者`、X 文件夹、EhViewer 文件夹等。
+- `PostRules.kt`
+  - 多条原帖解析规则。
+  - 规则含 scope/pattern/template。
+- `NativeRepository.kt`
+  - 媒体加载、图集合并、自动扫描。
+  - 增加了直接写入下载帖子的逻辑。
+  - `created_at` 解析。
+- `CaptureQueue.kt`
+  - 下载队列与 `CaptureProcessor`。
+  - 已有后台异常处理和直接入库逻辑。
+- `PlaybackPrefs.kt`
+  - 筛选持久化，包含排序方向字段。
+
+请独立审查这些实现，尤其是：
+- 规则是否真的命中实际路径/文件名。
+- 数据库列名是否与实际 schema 一致。
+- 下载完成后的刷新是否真的让 UI 看到新数据。
+- 播放器是否在所有翻页路径上暂停/释放。
+- 重复任务、异常路径、空值路径。
+
+## 9. 验证清单
+
+建议 Codex 按以下顺序实际验证：
+
+1. 覆盖安装，确认启动器名为 GrabX，旧数据仍在。
+2. 打开媒体库，确认 16k 级数据能快速显示。
+3. 用 `0328_128709550_p22.png`、`116499156_p0_master1200.jpg` 测试图集合并。
+4. 进入图集，左右滑动，确认底部文件名/页码更新。
+5. 切换媒体库/播放页筛选，确认双向同步。
+6. 收起/展开筛选，确认下拉和完整行都可用。
+7. 切换排序，确认时间字段使用获取时间，重复点击切换箭头。
+8. 视频页连续上下滑动，确认无串音。
+9. 检查右侧 `↗` 分享按钮，图片/视频都不被遮挡。
+10. 采集页提交新链接，观察任务从排队到下载/失败。
+11. 重复提交已入库任务，确认行为符合产品预期。
+12. 提交后抓 logcat，确认无 `FATAL EXCEPTION`。
+13. 用真实 X Cookie 测试下载和入库；无 Cookie 时应给出明确提示。
+14. 测试 ZIP 导出/导入、数据库导入合并、存储模式切换。
+
+## 10. 版本控制
+
+仓库：
+
+```text
+/home/cicerocole/Drug/xgrab/xgrab-native
+分支：main
+```
+
+当前最近提交：
+
+```text
+b3085a4 fix: import downloads directly and pause offscreen players
+3dc3b00 fix: harden capture scan and stop inactive media audio
+858499a fix: avoid crash when post rules use unnamed capture groups
+daaee26 chore: correct app name to GrabX
+1600267 chore: rename app to GrapX
+```
+
+每次修改请：
+
+```bash
+git add -A
+git commit -m "描述本次修改"
+```
+
+## 11. 不要误导自己
+
+- 不要因为设置页显示某条规则就认为规则生效。
+- 不要因为代码里写了 `catch` 就认为不会闪退。
+- 不要因为任务列表显示“已入库”就认为文件真的存在。
+- 不要只测试空数据库或 5 个测试文件，要用 16k 级真实数据和真实 X 链接。
+- 不要假设用户手机与模拟器行为一致。
+- 最新闪退必须以用户设备最新 logcat 为准；如果拿不到，先加可持久化的崩溃日志，再复现。
