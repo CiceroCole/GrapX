@@ -399,3 +399,193 @@ git commit -m "描述本次修改"
 - 不要只测试空数据库或 5 个测试文件，要用 16k 级真实数据和真实 X 链接。
 - 不要假设用户手机与模拟器行为一致。
 - 最新闪退必须以用户设备最新 logcat 为准；如果拿不到，先加可持久化的崩溃日志，再复现。
+
+## 12. Codex 可用工具与设备
+
+以下为当前机器实际可用工具，路径已核实。
+
+### 12.1 构建工具
+
+~~~text
+项目自带 Gradle Wrapper：
+/home/cicerocole/Drug/xgrab/xgrab-native/gradlew
+
+java / javac：
+/usr/bin/java
+/usr/bin/javac
+
+Android SDK：
+/home/cicerocole/Drug/xgrab/.android-sdk
+
+Build Tools：
+.android-sdk/build-tools/36.1.0/
+.android-sdk/build-tools/37.0.0/
+
+aapt：
+/home/cicerocole/Drug/xgrab/.android-sdk/build-tools/36.1.0/aapt
+
+aapt2：
+/home/cicerocole/Drug/xgrab/.android-sdk/build-tools/36.1.0/aapt2
+
+apksigner：
+/home/cicerocole/Drug/xgrab/.android-sdk/build-tools/36.1.0/apksigner
+
+zipalign：
+/home/cicerocole/Drug/xgrab/.android-sdk/build-tools/36.1.0/zipalign
+~~~
+
+没有全局 gradle，必须使用项目 ./gradlew。
+
+### 12.2 设备与 UI 调试
+
+~~~text
+adb（SDK 版）：
+/home/cicerocole/Drug/xgrab/.android-sdk/platform-tools/adb
+
+emulator：
+/home/cicerocole/Drug/xgrab/.android-sdk/emulator/emulator
+
+sdkmanager：
+/home/cicerocole/Drug/xgrab/.android-sdk/cmdline-tools/latest/bin/sdkmanager
+
+avdmanager：
+/home/cicerocole/Drug/xgrab/.android-sdk/cmdline-tools/latest/bin/avdmanager
+
+apkanalyzer：
+/home/cicerocole/Drug/xgrab/.android-sdk/cmdline-tools/latest/bin/apkanalyzer
+~~~
+
+当前连接设备：
+
+~~~text
+emulator-5554
+~~~
+
+检查命令：
+
+~~~bash
+/home/cicerocole/Drug/xgrab/.android-sdk/platform-tools/adb devices -l
+~~~
+
+可用 adb 能力：
+
+- install -r -g
+- logcat
+- shell input tap/swipe/text/keyevent
+- shell uiautomator dump
+- shell screencap
+- shell dumpsys
+- shell am start/force-stop
+- shell pm list packages
+- shell run-as（仅 debug 包）
+- 模拟器已 root，可访问 /data/data 和 /sdcard
+
+用户真机曾使用序列号：
+
+~~~text
+10AE7S2U0M0017X
+~~~
+
+当前未连接，使用前先检查。
+
+### 12.3 数据库工具
+
+宿主机没有全局 sqlite3 命令，可用：
+
+1. Python 内置 sqlite3：
+
+~~~bash
+python3 - <<'PY'
+import sqlite3
+print(sqlite3.sqlite_version)
+PY
+~~~
+
+2. 模拟器内部：
+
+~~~bash
+adb -s emulator-5554 shell which sqlite3
+# /system/bin/sqlite3
+~~~
+
+模拟器共享数据库：
+
+~~~text
+/sdcard/Download/xgrab/xgrab-local.db
+~~~
+
+模拟器已 adb root；如失效：
+
+~~~bash
+adb -s emulator-5554 root
+~~~
+
+### 12.4 常用脚本与语言
+
+~~~text
+python3         /usr/local/bin/python3
+PIL             12.3.0
+sqlite3 module  3.45.1
+node            /home/cicerocole/.nvm/versions/node/v24.19.0/bin/node
+npm             /home/cicerocole/.nvm/versions/node/v24.19.0/bin/npm
+jq              /usr/bin/jq
+git             /usr/bin/git
+curl            /usr/bin/curl
+wget            /usr/bin/wget
+zip             /usr/bin/zip
+unzip           /usr/bin/unzip
+ffmpeg          /usr/bin/ffmpeg
+ffprobe         /usr/bin/ffprobe
+convert         /usr/bin/convert  (ImageMagick)
+~~~
+
+可用于构造测试图片/视频、修改 DB payload、检查媒体尺寸/时长、生成缩略图、解析 JSON、批量文件操作。
+
+### 12.5 当前不可用或未安装
+
+~~~text
+全局 gradle      没有，使用 ./gradlew
+全局 sqlite3     没有，使用 Python 或模拟器 sqlite3
+jadx             未在 PATH
+apktool          未在 PATH
+frida            未在 PATH
+scrcpy           未在 PATH
+~~~
+
+### 12.6 构建与安装示例
+
+~~~bash
+export HOME=/home/cicerocole/Drug/xgrab/.home
+export ANDROID_HOME=/home/cicerocole/Drug/xgrab/.android-sdk
+export ANDROID_SDK_ROOT=$ANDROID_HOME
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
+export ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+export GRADLE_USER_HOME=/home/cicerocole/Drug/xgrab/.gradle
+cd /home/cicerocole/Drug/xgrab/xgrab-native
+./gradlew :app:assembleRelease
+
+ADB=$ANDROID_HOME/platform-tools/adb
+$ADB -s emulator-5554 install -r -g app/build/outputs/apk/release/app-release.apk
+$ADB -s emulator-5554 shell am force-stop com.cicerocole.xgrab
+$ADB -s emulator-5554 shell am start -n com.cicerocole.xgrab/com.cicerocole.xgrab.nativeapp.MainActivity
+~~~
+
+### 12.7 验证建议
+
+- 检查应用名：
+
+~~~bash
+.android-sdk/build-tools/36.1.0/aapt dump badging app/build/outputs/apk/release/app-release.apk | grep application-label
+~~~
+
+- 检查包信息：apkanalyzer。
+- 抓崩溃：
+
+~~~bash
+$ADB -s emulator-5554 logcat -c
+# 操作
+$ADB -s emulator-5554 logcat -d -v threadtime | grep -A40 -B5 'FATAL EXCEPTION'
+~~~
+
+- 定位按钮：uiautomator dump。
+- UI 前后对比：screencap。
