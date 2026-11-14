@@ -7,6 +7,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -86,7 +87,9 @@ class CaptureQueue(context: Context) {
 
 object CaptureProcessor {
     private val running = AtomicBoolean(false)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+        android.util.Log.e("xgrab-capture", "capture worker failed", e)
+    })
 
     fun start(activity: Activity, cookies: CookieStore, repo: NativeRepository, onChanged: () -> Unit) {
         if (!running.compareAndSet(false, true)) return
@@ -109,7 +112,8 @@ object CaptureProcessor {
                         notify(onChanged)
                     }
                 }
-                if (changed) repo.scanAutoInclude()
+                if (changed) runCatching { repo.scanAutoInclude() }
+                    .onFailure { android.util.Log.e("xgrab-capture", "post-download scan failed", it) }
             } finally {
                 running.set(false)
                 notify(onChanged)

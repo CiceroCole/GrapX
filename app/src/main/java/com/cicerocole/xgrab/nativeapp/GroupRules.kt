@@ -124,7 +124,8 @@ class GroupRuleStore {
             }
             "regex" -> {
                 val match = runCatching { Regex(rule.pattern).find(stem) }.getOrNull() ?: return null
-                val value = match.groups["work"]?.value ?: match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.value
+                val named = runCatching { match.groups["work"]?.value }.getOrNull()
+                val value = named ?: match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.value
                 folder + "/" + value
             }
             else -> null

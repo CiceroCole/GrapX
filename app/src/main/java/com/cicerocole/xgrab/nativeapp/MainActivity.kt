@@ -951,6 +951,7 @@ fun PlayerScreen(
             }
             MediaPage(
                 item = item,
+                active = pager.currentPage == page,
                 onFavorite = { save(null, null, !item.favorite) },
                 onGender = { save(if (item.gender == "B") "G" else "B", null, null) },
                 onStyle = { save(null, if (item.style == "R") "C" else "R", null) },
@@ -996,7 +997,7 @@ fun PlayerScreen(
 }
 
 @Composable
-fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Unit = {}, onStyle: () -> Unit = {}, onAuthor: () -> Unit = {}, onShare: () -> Unit = {}, onDetail: () -> Unit = {}, onHorizontalSwipe: (Int) -> Unit = {}) {
+fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit = {}, onGender: () -> Unit = {}, onStyle: () -> Unit = {}, onAuthor: () -> Unit = {}, onShare: () -> Unit = {}, onDetail: () -> Unit = {}, onHorizontalSwipe: (Int) -> Unit = {}) {
     var galleryIndex by remember(item.id, item.path) { mutableIntStateOf(0) }
     val currentPath = item.gallery.getOrNull(galleryIndex) ?: item.path
     val currentLabel = if (item.gallery.size > 1) File(currentPath).name else item.displayTitle
@@ -1019,8 +1020,8 @@ fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Un
     } else Modifier
     Box(Modifier.fillMaxSize().then(swipe), contentAlignment = Alignment.Center) {
         when {
-            item.isVideo -> VideoView(item)
-            item.isAudio -> AudioPlayer(item)
+            item.isVideo -> VideoView(item, active)
+            item.isAudio -> AudioPlayer(item, active)
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
             else -> LocalImage(item.path, Modifier.fillMaxSize())
         }
@@ -1085,17 +1086,20 @@ fun shareFiles(context: android.content.Context, files: List<File>) {
 }
 
 @Composable
-fun AudioPlayer(item: NativeMedia) {
+fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
     val context = LocalContext.current
     val player = remember(item.path) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(item.path))))
             prepare()
-            playWhenReady = true
+            playWhenReady = false
         }
     }
-    var playing by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
     DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(active, player) {
+        if (active) { player.play(); playing = true } else { player.pause(); playing = false }
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("♪", color = Color(0xFF4DA3FF), fontSize = 72.sp)
         Text(item.displayTitle, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1145,17 +1149,18 @@ fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
 }
 
 @Composable
-fun VideoView(item: NativeMedia) {
+fun VideoView(item: NativeMedia, active: Boolean = true) {
     val context = LocalContext.current
     val player = remember(item.path) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(item.path))))
             repeatMode = ExoPlayer.REPEAT_MODE_ONE
             prepare()
-            playWhenReady = true
+            playWhenReady = false
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
     AndroidView(factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true; controllerShowTimeoutMs = 3000 } }, modifier = Modifier.fillMaxSize().padding(bottom = 120.dp))
 }
 
