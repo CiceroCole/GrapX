@@ -102,7 +102,8 @@ class PostRuleStore {
             val normalized = path.replace('\\', '/')
             if (scope.isNotEmpty() && scope != "*" && !normalized.contains(scope)) continue
             val m = runCatching { Regex(rule.pattern).find(folderName) ?: Regex(rule.pattern).find(fileName) }.getOrNull() ?: continue
-            val value = m.groups["post_id"]?.value ?: m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: m.value
+            val named = runCatching { m.groups["post_id"]?.value }.getOrNull()
+            val value = named ?: m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: m.value
             if (value.isBlank()) continue
             return value to rule.template.replace("{post_id}", value)
         }
