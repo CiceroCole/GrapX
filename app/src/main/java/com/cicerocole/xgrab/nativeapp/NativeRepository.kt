@@ -357,7 +357,7 @@ class NativeRepository(private val activity: Activity) {
                     put("author_name", author ?: JSONObject.NULL)
                     put("gallery", gallery)
                     put("local", true)
-                    put("created_at", now)
+                    put("created_at", first.lastModified().takeIf { it > 0L } ?: now)
                 }
                 val values = android.content.ContentValues().apply {
                     put("id", id)
@@ -410,6 +410,18 @@ class NativeRepository(private val activity: Activity) {
         return true
     }
 
+    private fun parseCreatedAt(o: JSONObject, path: String): Long {
+        val raw = o.opt("created_at")
+        val numeric = when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull()
+                ?: runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+                ?: runCatching { java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).parse(raw)?.time }.getOrNull()
+            else -> null
+        }
+        return numeric?.takeIf { it > 0L } ?: File(path).lastModified()
+    }
+
     private fun parse(raw: String): NativeMedia? = runCatching {
         val o = JSONObject(raw)
         val path = o.optString("path").ifBlank { o.optString("uri").removePrefix("file://") }
@@ -436,6 +448,7 @@ class NativeRepository(private val activity: Activity) {
             size = o.optLong("size", 0L),
             duration = o.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0.0 },
             postUrl = o.optText("post_url"),
+            createdAt = parseCreatedAt(o, path),
         )
     }.getOrNull()
 }

@@ -72,6 +72,7 @@ data class NativeMedia(
     val size: Long = 0L,
     val duration: Double? = null,
     val postUrl: String? = null,
+    val createdAt: Long = 0L,
 ) {
     val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v")
     val isAudio get() = ext in setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus")
@@ -413,7 +414,11 @@ fun MediaGrid(
     var shown = when (filter.category) { "ALL" -> items; "FAV" -> items.filter { it.favorite }; else -> items.filter { it.category == filter.category } }
     if (filter.gender != "ALL") shown = shown.filter { it.gender == filter.gender }
     if (filter.style != "ALL") shown = shown.filter { it.style == filter.style }
-    shown = when (filter.order) { "size" -> shown.sortedByDescending { it.size }; "duration" -> shown.sortedByDescending { it.duration ?: 0.0 }; else -> shown }
+    shown = when (filter.order) {
+        "size" -> if (filter.descending) shown.sortedByDescending { it.size } else shown.sortedBy { it.size }
+        "duration" -> if (filter.descending) shown.sortedByDescending { it.duration ?: 0.0 } else shown.sortedBy { it.duration ?: 0.0 }
+        else -> if (filter.descending) shown.sortedByDescending { it.createdAt } else shown.sortedBy { it.createdAt }
+    }
     shown = when (filter.mode) {
         "favorites" -> shown.filter { it.favorite }
         "uncategorized" -> shown.filter { it.gender == null || (it.category != "A" && it.style == null) }
@@ -467,7 +472,7 @@ fun MediaGrid(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("排序", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(end = 2.dp))
                 listOf("time" to "时间", "size" to "大小", "duration" to "时长").forEach { (key, label) ->
-                    TextButton(onClick = { onFilterChange(filter.copy(order = key)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (filter.order == key) "● " + label else label, color = if (filter.order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(toggleOrder(filter, key)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (filter.order == key) "● " + orderLabel(filter, key, label) else label, color = if (filter.order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -491,8 +496,8 @@ fun MediaGrid(
                     CompactFilterDropdown("风格", if (filter.style == "ALL") "全部" else filter.style, listOf("ALL" to "全部", "R" to "R", "C" to "C"), Modifier.weight(0.8f)) {
                         onFilterChange(filter.copy(style = it))
                     }
-                    CompactFilterDropdown("排序", when (filter.order) { "size" -> "大小"; "duration" -> "时长"; else -> "时间" }, listOf("time" to "时间", "size" to "大小", "duration" to "时长"), Modifier.weight(1f)) {
-                        onFilterChange(filter.copy(order = it))
+                    CompactFilterDropdown("排序", orderLabel(filter, filter.order, when (filter.order) { "size" -> "大小"; "duration" -> "时长"; else -> "时间" }), listOf("time" to orderLabel(filter, "time", "时间"), "size" to orderLabel(filter, "size", "大小"), "duration" to orderLabel(filter, "duration", "时长")), Modifier.weight(1f)) {
+                        onFilterChange(toggleOrder(filter, it))
                     }
                     CompactFilterDropdown("模式", when (filter.mode) { "favorites" -> "收藏"; "uncategorized" -> "未分类"; "random" -> "随机"; else -> "默认" }, listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机"), Modifier.weight(1f)) {
                         onFilterChange(filter.copy(mode = it))
@@ -656,7 +661,18 @@ data class PlayFilter(
     val mode: String = "default",
     val author: String? = null,
     val order: String = "time",
+    val descending: Boolean = true,
 )
+
+private fun orderLabel(filter: PlayFilter, key: String, base: String): String {
+    if (filter.order != key) return base
+    return base + if (filter.descending) " ↑" else " ↓"
+}
+
+private fun toggleOrder(filter: PlayFilter, key: String): PlayFilter {
+    return if (filter.order == key) filter.copy(descending = !filter.descending)
+    else filter.copy(order = key, descending = true)
+}
 
 fun filteredForPlayback(items: List<NativeMedia>, filter: PlayFilter): List<NativeMedia> {
     val list = items.filter { item ->
@@ -668,11 +684,12 @@ fun filteredForPlayback(items: List<NativeMedia>, filter: PlayFilter): List<Nati
             (filter.mode != "uncategorized" || item.gender == null || (item.category != "A" && item.style == null))
     }
     if (filter.mode == "random") return list.shuffled()
-    return when (filter.order) {
-        "size" -> list.sortedByDescending { it.size }
-        "duration" -> list.sortedByDescending { it.duration ?: 0.0 }
-        else -> list.sortedByDescending { it.id }
+    val sorted = when (filter.order) {
+        "size" -> if (filter.descending) list.sortedByDescending { it.size }.toList() else list.sortedBy { it.size }.toList()
+        "duration" -> if (filter.descending) list.sortedByDescending { it.duration ?: 0.0 }.toList() else list.sortedBy { it.duration ?: 0.0 }.toList()
+        else -> if (filter.descending) list.sortedByDescending { it.createdAt }.toList() else list.sortedBy { it.createdAt }.toList()
     }
+    return sorted
 }
 
 @Composable
@@ -782,8 +799,8 @@ fun PlaybackTab(
                     FilterSection("风格", listOf("ALL" to "全部", "R" to "R", "C" to "C"), filter.style) {
                         onFilterChange(filter.copy(style = it))
                     }
-                    FilterSection("排序", listOf("time" to "时间", "size" to "大小", "duration" to "时长"), filter.order) {
-                        onFilterChange(filter.copy(order = it))
+                    FilterSection("排序", listOf("time" to orderLabel(filter, "time", "时间"), "size" to orderLabel(filter, "size", "大小"), "duration" to orderLabel(filter, "duration", "时长")), filter.order) {
+                        onFilterChange(toggleOrder(filter, it))
                     }
                     FilterSection("播放模式", listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机"), filter.mode) {
                         onFilterChange(filter.copy(mode = it))

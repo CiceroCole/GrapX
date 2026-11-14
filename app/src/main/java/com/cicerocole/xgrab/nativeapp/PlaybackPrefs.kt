@@ -15,6 +15,7 @@ class PlaybackPrefs(context: Context) {
             mode = o.optString("mode", "default"),
             author = o.optString("author").takeIf { it.isNotBlank() },
             order = o.optString("order", "time"),
+            descending = o.optBoolean("descending", true),
         )
     }.getOrDefault(PlayFilter())
 
@@ -30,6 +31,7 @@ class PlaybackPrefs(context: Context) {
             put("mode", filter.mode)
             put("author", filter.author ?: "")
             put("order", filter.order)
+            put("descending", filter.descending)
         }.toString()).apply()
     }
 }
