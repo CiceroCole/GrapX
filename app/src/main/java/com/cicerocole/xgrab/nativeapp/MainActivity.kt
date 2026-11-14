@@ -355,6 +355,36 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
     }
 }
 
+@Composable
+private fun CompactFilterDropdown(
+    label: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    modifier: Modifier = Modifier,
+    onSelect: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Column(
+            Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
+            Text(label, color = Color(0xFF6E7684), fontSize = 9.sp, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, color = Color(0xFFB9C1CD), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(" ▾", color = Color(0xFF4DA3FF), fontSize = 9.sp)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, color = if (key == options.firstOrNull { it.second == value }?.first) Color(0xFF4DA3FF) else Color(0xFFB9C1CD), fontSize = 12.sp) },
+                    onClick = { open = false; onSelect(key) },
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaGrid(
@@ -377,6 +407,7 @@ fun MediaGrid(
     var classifyGender by remember { mutableStateOf("B") }
     var classifyStyle by remember { mutableStateOf("R") }
     var message by remember { mutableStateOf<String?>(null) }
+    var filtersExpanded by remember { mutableStateOf(false) }
     val selectedItems = items.filter { it.id in selected }
 
     var shown = when (filter.category) { "ALL" -> items; "FAV" -> items.filter { it.favorite }; else -> items.filter { it.category == filter.category } }
@@ -413,6 +444,7 @@ fun MediaGrid(
             }
         }
         if (!selecting) {
+            if (filtersExpanded) {
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("ALL" to "全部", "P" to "图片", "V" to "视频", "A" to "音频", "FAV" to "收藏").forEach { (key, label) ->
                     TextButton(onClick = { onFilterChange(filter.copy(category = key)) }) {
@@ -442,6 +474,32 @@ fun MediaGrid(
                 Text("模式", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp, end = 4.dp))
                 listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机").forEach { (key, label) ->
                     TextButton(onClick = { onFilterChange(filter.copy(mode = key)) }) { Text(if (filter.mode == key) "● " + label else label, color = if (filter.mode == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { filtersExpanded = false }) { Text("收起筛选 ▴", fontSize = 11.sp) }
+            }
+            } else {
+                val categoryOptions = listOf("ALL" to "全部", "P" to "图片", "V" to "视频", "A" to "音频", "FAV" to "收藏")
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CompactFilterDropdown("类型", categoryOptions.firstOrNull { it.first == filter.category }?.second ?: "全部", categoryOptions, Modifier.weight(1f)) {
+                        onFilterChange(filter.copy(category = it))
+                    }
+                    CompactFilterDropdown("性别", if (filter.gender == "ALL") "全部" else filter.gender, listOf("ALL" to "全部", "B" to "B", "G" to "G"), Modifier.weight(0.8f)) {
+                        onFilterChange(filter.copy(gender = it))
+                    }
+                    CompactFilterDropdown("风格", if (filter.style == "ALL") "全部" else filter.style, listOf("ALL" to "全部", "R" to "R", "C" to "C"), Modifier.weight(0.8f)) {
+                        onFilterChange(filter.copy(style = it))
+                    }
+                    CompactFilterDropdown("排序", when (filter.order) { "size" -> "大小"; "duration" -> "时长"; else -> "时间" }, listOf("time" to "时间", "size" to "大小", "duration" to "时长"), Modifier.weight(1f)) {
+                        onFilterChange(filter.copy(order = it))
+                    }
+                    CompactFilterDropdown("模式", when (filter.mode) { "favorites" -> "收藏"; "uncategorized" -> "未分类"; "random" -> "随机"; else -> "默认" }, listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机"), Modifier.weight(1f)) {
+                        onFilterChange(filter.copy(mode = it))
+                    }
+                    TextButton(onClick = { filtersExpanded = true }, modifier = Modifier.width(46.dp), contentPadding = PaddingValues(0.dp)) {
+                        Text("展开", fontSize = 10.sp, color = Color(0xFF4DA3FF))
+                    }
                 }
             }
         } else {
