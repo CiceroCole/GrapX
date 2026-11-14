@@ -13,11 +13,35 @@ import java.util.Locale
 object NativeDiag {
     private fun file(context: Context): File = File(context.filesDir, "xgrab-diag.jsonl")
 
+    private val lock = Any()
+    @Volatile private var installed = false
+    fun install(context: Context) = synchronized(lock) {
+        if (!installed) {
+            val app = context.applicationContext
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                failure(app, "crash.uncaught thread=" + thread.name, error)
+                previous?.uncaughtException(thread, error)
+                    ?: android.os.Process.killProcess(android.os.Process.myPid())
+            }
+            installed = true
+        }
+    }
     fun log(context: Context, event: String, data: String = "") {
         runCatching {
-            val line = "{\"t\":" + System.currentTimeMillis() + ",\"event\":\"" + event.replace("\"", "'") + "\",\"data\":\"" + data.replace("\"", "'") + "\"}\n"
-            file(context).appendText(line)
+            synchronized(lock) {
+                val target = file(context)
+                if (target.length() > 2 * 1024 * 1024) target.writeText("")
+                target.appendText(org.json.JSONObject().apply {
+                    put("t", System.currentTimeMillis()); put("event", event); put("data", data)
+                }.toString() + "\n")
+            }
         }
+    }
+
+    fun failure(context: Context, event: String, error: Throwable) {
+        log(context, event, android.util.Log.getStackTraceString(error))
+        android.util.Log.e("GrabX", event, error)
     }
 
     fun export(context: Context): File {

@@ -14,8 +14,7 @@ data class PostRule(
     val template: String,
 )
 
-class PostRuleStore {
-    val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/post-rules.json")
+class PostRuleStore(val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/post-rules.json")) {
 
     fun defaults(): MutableList<PostRule> = mutableListOf(
         PostRule("x-post", "X 推文", ".auto_include/X", true, """^(\d{15,20})$""", "https://x.com/i/status/{post_id}"),

@@ -7,7 +7,7 @@ class PlaybackPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("xgrab.playback", Context.MODE_PRIVATE)
 
     fun load(): PlayFilter = runCatching {
-        val o = JSONObject(prefs.getString("filter", "{}"))
+        val o = JSONObject(prefs.getString("filter", "{}") ?: "{}")
         PlayFilter(
             category = o.optString("category", "ALL"),
             gender = o.optString("gender", "ALL"),
@@ -16,6 +16,7 @@ class PlaybackPrefs(context: Context) {
             author = o.optString("author").takeIf { it.isNotBlank() },
             order = o.optString("order", "time"),
             descending = o.optBoolean("descending", true),
+            randomSeed = o.optLong("random_seed", 0L),
         )
     }.getOrDefault(PlayFilter())
 
@@ -32,6 +33,7 @@ class PlaybackPrefs(context: Context) {
             put("author", filter.author ?: "")
             put("order", filter.order)
             put("descending", filter.descending)
+            put("random_seed", filter.randomSeed)
         }.toString()).apply()
     }
 }

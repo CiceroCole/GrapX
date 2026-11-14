@@ -92,7 +92,13 @@ private fun decodeThumb(path: String, video: Boolean): Bitmap? {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(path)
-                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (Build.VERSION.SDK_INT >= 27) {
+                    retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 600, 600)
+                } else retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { frame ->
+                    val scale = minOf(1f, 600f / maxOf(frame.width, frame.height))
+                    Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt().coerceAtLeast(1), (frame.height * scale).toInt().coerceAtLeast(1), true)
+                        .also { if (it !== frame) frame.recycle() }
+                }
             } finally { retriever.release() }
         } else {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -120,6 +126,7 @@ fun Thumb(path: String, video: Boolean, modifier: Modifier) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NativeDiag.install(applicationContext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             runCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + packageName)))
@@ -143,16 +150,17 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var playTarget by remember { mutableStateOf<Long?>(null) }
-    val repo = remember { NativeRepository(activity) }
-    val cookies = remember { CookieStore(activity) }
+    val repo = remember { NativeRepository(activity.applicationContext) }
+    val cookies = remember { CookieStore(activity.applicationContext) }
     var reloadKey by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         val queue = CaptureQueue(activity)
         if (queue.list().any { it.state == "queued" || it.state == "running" }) {
-            CaptureProcessor.start(activity, cookies, repo) { reloadKey++ }
+            CaptureProcessor.start(activity, cookies, repo)
         }
     }
-    LaunchedEffect(reloadKey) {
+    val captureRevision by CaptureProcessor.revision.collectAsState()
+    LaunchedEffect(reloadKey, captureRevision) {
         NativeDiag.log(activity, "catalog.load.start")
         loading = true
         runCatching {
@@ -181,13 +189,14 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
                 }
             }
         }
-            .onFailure { error = it.message; loading = false; NativeDiag.log(activity, "catalog.load.failed", it.message ?: "") }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message; loading = false; NativeDiag.log(activity, "catalog.load.failed", it.message ?: "") }
     }
     val sharedPrefs = remember { PlaybackPrefs(activity) }
     var sharedFilter by remember { mutableStateOf(sharedPrefs.load()) }
     fun setSharedFilter(next: PlayFilter) {
-        sharedFilter = next
-        sharedPrefs.save(next)
+        val value = if (next.mode == "random" && sharedFilter.mode != "random") next.copy(randomSeed = System.nanoTime()) else next
+        sharedFilter = value
+        sharedPrefs.save(value)
     }
     Scaffold(
         containerColor = Color(0xFF08080A),
@@ -222,12 +231,16 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
     var pending by remember { mutableStateOf<List<String>>(emptyList()) }
     var detailJob by remember { mutableStateOf<CaptureJob?>(null) }
     var preview by remember { mutableStateOf<String?>(null) }
-    fun parseIds(text: String): List<String> {
-        val ids = Regex("(?:status/|status%2F)(\\d{15,20})").findAll(text).map { it.groupValues[1] }.distinct().toList()
-        if (ids.isNotEmpty()) return ids
-        return Regex("(\\d{15,20})").findAll(text).map { it.groupValues[1] }.distinct().toList()
+    DisposableEffect(queue) {
+        val prefs = context.applicationContext.getSharedPreferences("xgrab.capture.queue", android.content.Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "jobs") jobs = queue.list()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    fun parseIds(text: String) = capturePostIds(text)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("采集", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -252,13 +265,14 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
                 val targets = parseIds(if (pending.isNotEmpty()) pending.joinToString("\n") else input)
                 if (targets.isEmpty()) { status = "没有识别到推文 ID"; return@Button }
                 if (!cookies.hasCookie()) { status = "请先在设置中导入 X Cookie"; return@Button }
-                jobs = queue.add(targets.map { "https://x.com/i/status/" + it })
-                status = "已加入 " + targets.size + " 条任务"
-                pending = emptyList()
-                input = ""
-                CaptureProcessor.start(context as Activity, cookies, repo) {
-                    jobs = queue.list()
-                    onChanged()
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { queue.add(targets.map { "https://x.com/i/status/" + it }) } }
+                        .onSuccess {
+                            jobs = it
+                            status = "已加入 " + targets.size + " 条任务"
+                            pending = emptyList(); input = ""
+                            CaptureProcessor.start(context, cookies, repo)
+                        }.onFailure { status = "提交失败：" + it.message; NativeDiag.failure(context, "capture.submit.failed", it) }
                 }
             }, modifier = Modifier.weight(1f)) { Text("提交下载") }
         }
@@ -277,17 +291,14 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
             Spacer(Modifier.weight(1f))
             if (jobs.any { it.state == "failed" }) {
                 TextButton(onClick = {
-                    queue.save(jobs.map { if (it.state == "failed") it.copy(state = "queued", error = null) else it })
+                    queue.retryFailed()
                     jobs = queue.list()
-                    CaptureProcessor.start(context as Activity, cookies, repo) {
-                        jobs = queue.list()
-                        onChanged()
-                    }
+                    CaptureProcessor.start(context, cookies, repo)
                 }) { Text("全部重试", fontSize = 11.sp) }
-                TextButton(onClick = { queue.save(jobs.filter { it.state != "failed" }); jobs = queue.list() }) { Text("清空失败", fontSize = 11.sp) }
+                TextButton(onClick = { queue.clearFailed(); jobs = queue.list() }) { Text("清空失败", fontSize = 11.sp) }
             }
         }
-        jobs.take(12).forEach { job ->
+        jobs.asReversed().forEach { job ->
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable { detailJob = job }, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(job.postId, color = Color(0xFFB9C1CD), fontSize = 11.sp)
@@ -308,10 +319,7 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
                     TextButton(onClick = {
                         queue.update(job.copy(state = "queued", error = null))
                         jobs = queue.list()
-                        CaptureProcessor.start(context as Activity, cookies, repo) {
-                            jobs = queue.list()
-                            onChanged()
-                        }
+                        CaptureProcessor.start(context, cookies, repo)
                     }) { Text("重试", fontSize = 11.sp) }
                 }
             }
@@ -411,20 +419,7 @@ fun MediaGrid(
     var filtersExpanded by remember { mutableStateOf(false) }
     val selectedItems = items.filter { it.id in selected }
 
-    var shown = when (filter.category) { "ALL" -> items; "FAV" -> items.filter { it.favorite }; else -> items.filter { it.category == filter.category } }
-    if (filter.gender != "ALL") shown = shown.filter { it.gender == filter.gender }
-    if (filter.style != "ALL") shown = shown.filter { it.style == filter.style }
-    shown = when (filter.order) {
-        "size" -> if (filter.descending) shown.sortedByDescending { it.size } else shown.sortedBy { it.size }
-        "duration" -> if (filter.descending) shown.sortedByDescending { it.duration ?: 0.0 } else shown.sortedBy { it.duration ?: 0.0 }
-        else -> if (filter.descending) shown.sortedByDescending { it.createdAt } else shown.sortedBy { it.createdAt }
-    }
-    shown = when (filter.mode) {
-        "favorites" -> shown.filter { it.favorite }
-        "uncategorized" -> shown.filter { it.gender == null || (it.category != "A" && it.style == null) }
-        "random" -> shown.shuffled()
-        else -> shown
-    }
+    val shown = remember(items, filter) { filteredForPlayback(items, filter) }
 
     fun toggle(item: NativeMedia) {
         selected = if (item.id in selected) selected - item.id else selected + item.id
@@ -662,6 +657,7 @@ data class PlayFilter(
     val author: String? = null,
     val order: String = "time",
     val descending: Boolean = true,
+    val randomSeed: Long = System.nanoTime(),
 )
 
 private fun orderLabel(filter: PlayFilter, key: String, base: String): String {
@@ -676,14 +672,14 @@ private fun toggleOrder(filter: PlayFilter, key: String): PlayFilter {
 
 fun filteredForPlayback(items: List<NativeMedia>, filter: PlayFilter): List<NativeMedia> {
     val list = items.filter { item ->
-        (filter.category == "ALL" || item.category == filter.category) &&
+        (filter.category == "ALL" || (filter.category == "FAV" && item.favorite) || item.category == filter.category) &&
             (filter.gender == "ALL" || item.gender == filter.gender) &&
             (filter.style == "ALL" || item.style == filter.style) &&
             (filter.author == null || item.author == filter.author) &&
             (filter.mode != "favorites" || item.favorite) &&
             (filter.mode != "uncategorized" || item.gender == null || (item.category != "A" && item.style == null))
     }
-    if (filter.mode == "random") return list.shuffled()
+    if (filter.mode == "random") return list.sortedBy { it.id }.shuffled(kotlin.random.Random(filter.randomSeed))
     val sorted = when (filter.order) {
         "size" -> if (filter.descending) list.sortedByDescending { it.size }.toList() else list.sortedBy { it.size }.toList()
         "duration" -> if (filter.descending) list.sortedByDescending { it.duration ?: 0.0 }.toList() else list.sortedBy { it.duration ?: 0.0 }.toList()
@@ -951,7 +947,7 @@ fun PlayerScreen(
             }
             MediaPage(
                 item = item,
-                active = pager.currentPage == page,
+                active = pager.settledPage == page && localDetail == null,
                 onFavorite = { save(null, null, !item.favorite) },
                 onGender = { save(if (item.gender == "B") "G" else "B", null, null) },
                 onStyle = { save(null, if (item.style == "R") "C" else "R", null) },
@@ -1020,12 +1016,12 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
     } else Modifier
     Box(Modifier.fillMaxSize().then(swipe), contentAlignment = Alignment.Center) {
         when {
-            item.isVideo -> VideoView(item, active)
-            item.isAudio -> AudioPlayer(item, active)
+            item.isVideo -> if (active) VideoView(item) else Thumb(item.path, true, Modifier.fillMaxSize())
+            item.isAudio -> if (active) AudioPlayer(item) else Text("♪", color = Color.White, fontSize = 72.sp)
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
             else -> LocalImage(item.path, Modifier.fillMaxSize())
         }
-        Column(Modifier.align(Alignment.CenterEnd).padding(10.dp).offset(y = (if (item.isVideo) -80 else -40).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 150.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TextButton(onClick = onAuthor, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) {
                 Text(item.author?.take(1) ?: "?", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
@@ -1086,6 +1082,18 @@ fun shareFiles(context: android.content.Context, files: List<File>) {
 }
 
 @Composable
+private fun PlaybackLifecycle(player: ExoPlayer) {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(player, owner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer); player.pause(); player.release() }
+    }
+}
+
+@Composable
 fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
     val context = LocalContext.current
     val player = remember(item.path) {
@@ -1096,7 +1104,7 @@ fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
         }
     }
     var playing by remember { mutableStateOf(false) }
-    DisposableEffect(player) { onDispose { player.release() } }
+    PlaybackLifecycle(player)
     LaunchedEffect(active, player) {
         if (active) { player.play(); playing = true } else { player.pause(); playing = false }
     }
@@ -1112,7 +1120,13 @@ fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
 @Composable
 fun LocalImage(path: String, modifier: Modifier) {
     val bitmap by produceState<Bitmap?>(null, path) {
-        value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+        value = withContext(Dispatchers.IO) { runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 2560 || bounds.outHeight / sample > 2560) sample *= 2
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull() }
     }
     bitmap?.let { Image(it.asImageBitmap(), null, modifier, contentScale = ContentScale.Fit) }
         ?: Box(modifier, contentAlignment = Alignment.Center) { Text("无法读取图片", color = Color(0xFFFF6B6B)) }
@@ -1120,8 +1134,8 @@ fun LocalImage(path: String, modifier: Modifier) {
 
 @Composable
 fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
-    var page by remember { mutableIntStateOf(0) }
-    LaunchedEffect(page) { onPageChange(page) }
+    var page by remember(gallery) { mutableIntStateOf(0) }
+    LaunchedEffect(page, gallery) { onPageChange(page) }
     var drag by remember { mutableFloatStateOf(0f) }
     Box(
         Modifier.fillMaxSize().pointerInput(gallery) {
@@ -1148,6 +1162,7 @@ fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun VideoView(item: NativeMedia, active: Boolean = true) {
     val context = LocalContext.current
@@ -1159,7 +1174,7 @@ fun VideoView(item: NativeMedia, active: Boolean = true) {
             playWhenReady = false
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    PlaybackLifecycle(player)
     LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
     AndroidView(factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true; controllerShowTimeoutMs = 3000 } }, modifier = Modifier.fillMaxSize().padding(bottom = 120.dp))
 }
@@ -1217,7 +1232,13 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
     var storageStats by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var statsVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(statsVersion) {
-        storageStats = withContext(Dispatchers.IO) { repo.autoFileCount() to repo.localFileCount() }
+        try {
+            storageStats = withContext(Dispatchers.IO) { repo.autoFileCount() to repo.localFileCount() }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            NativeDiag.failure(activity, "storage.stats.failed", e)
+            message = "文件统计失败：" + e.message
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {

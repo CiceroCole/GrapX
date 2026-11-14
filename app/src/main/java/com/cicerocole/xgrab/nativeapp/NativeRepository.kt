@@ -45,7 +45,12 @@ private fun JSONObject.optText(key: String): String? {
     return optString(key).takeIf { it.isNotBlank() }
 }
 
-class NativeRepository(private val activity: Activity) {
+class NativeRepository(
+    private val activity: Context,
+    private val groupStore: GroupRuleStore = GroupRuleStore(),
+    private val postStore: PostRuleStore = PostRuleStore(),
+    private val syncFile: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/sync-folders.json"),
+) {
     private data class FolderSpec(
         val path: File,
         val recursive: Boolean,
@@ -75,48 +80,68 @@ class NativeRepository(private val activity: Activity) {
     }
 
     fun migrateAutoInclude(): Int {
-        android.util.Log.d("xgrab-migrate", "auto start mode=" + storageMode())
-        val target = storageRoot()
-        val source = if (storageMode() == "shared") File(activity.filesDir, "xgrab") else File(Environment.getExternalStorageDirectory(), "Download/xgrab")
-        val from = File(source, ".auto_include")
-        val to = File(target, ".auto_include")
-        if (!from.isDirectory) { android.util.Log.d("xgrab-migrate", "no source " + from.absolutePath); return 0 }
-        var moved = 0
-        var sourceCount = 0
-        from.walkTopDown().filter { it.isFile }.forEach { file ->
-            sourceCount++
-            val rel = file.relativeTo(from)
-            val dest = File(to, rel.path)
-            dest.parentFile?.mkdirs()
-            if (!dest.exists()) {
-                runCatching { file.copyTo(dest, overwrite = false) }
-                    .onSuccess { moved++ }
-                    .onFailure { android.util.Log.e("xgrab-migrate", "copy failed " + file + " -> " + dest + ": " + it) }
-            }
+        val sourceRoot = if (storageMode() == "shared") File(activity.filesDir, "xgrab")
+            else File(Environment.getExternalStorageDirectory(), "Download/xgrab")
+        return migrateMediaPaths { path ->
+            val source = File(sourceRoot, ".auto_include")
+            if (path.startsWith(source.absolutePath + "/")) {
+                File(File(storageRoot(), ".auto_include"), path.removePrefix(source.absolutePath + "/"))
+            } else null
         }
-        android.util.Log.d("xgrab-migrate", "source files=" + sourceCount)
-        val db = openDb()
-        try {
-            val rows = db.rawQuery("SELECT id,payload FROM auto_media", null)
-            val updates = ArrayList<Pair<Long, JSONObject>>()
-            rows.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(0)
-                    val obj = runCatching { JSONObject(c.getString(1)) }.getOrNull() ?: continue
-                    val path = obj.optString("path")
-                    if (path.startsWith(source.absolutePath + "/")) {
-                        val newPath = target.absolutePath + path.removePrefix(source.absolutePath)
-                        obj.put("path", newPath)
-                        obj.put("uri", Uri.fromFile(File(newPath)).toString())
-                        updates.add(id to obj)
+    }
+
+    // Copy every gallery page before updating either the indexed path or payload.
+    // Sources remain available if a copy or database update fails.
+    private fun migrateMediaPaths(destination: (String) -> File?): Int {
+        var moved = 0
+        val copied = HashMap<String, String>()
+        openDb().use { db ->
+            db.beginTransaction()
+            try {
+                for (table in listOf("local_media", "auto_media")) {
+                    val updates = ArrayList<Pair<Long, JSONObject>>()
+                    db.rawQuery("SELECT id,payload FROM $table", null).use { c -> while(c.moveToNext()) {
+                        val obj = JSONObject(c.getString(1))
+                        var changed = false
+                        fun copy(path: String): String {
+                            copied[path]?.let { changed = true; return it }
+                            val dest = destination(path) ?: return path
+                            if (dest.absolutePath == path || !File(path).isFile) return path
+                            dest.parentFile?.mkdirs()
+                            var target = dest
+                            if (target.exists()) {
+                                // Keep an unrelated file with the same name intact.
+                                val sourceHash = File(path).inputStream().use { stream ->
+                                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                                    val buffer = ByteArray(8192)
+                                    while(true) { val n = stream.read(buffer); if(n < 0) break; digest.update(buffer, 0, n) }
+                                    digest.digest().joinToString("") { "%02x".format(it) }
+                                }
+                                target = File(dest.parentFile, sourceHash + "_" + dest.name)
+                            }
+                            if (!target.exists()) File(path).copyTo(target, overwrite = false)
+                            changed = true
+                            copied[path] = target.absolutePath
+                            return target.absolutePath
+                        }
+                        val path = copy(obj.getString("path"))
+                        val gallery = obj.optJSONArray("gallery")
+                        if(gallery != null) for(i in 0 until gallery.length()) gallery.put(i, copy(gallery.getString(i)))
+                        if(changed) {
+                            obj.put("path", path).put("uri", Uri.fromFile(File(path)).toString()).put("filename", File(path).name)
+                            updates.add(c.getLong(0) to obj)
+                        }
+                    } }
+                    for((id, obj) in updates) {
+                        db.update(table, android.content.ContentValues().apply {
+                            put("path", obj.getString("path")); put("payload", obj.toString())
+                        }, "id=?", arrayOf(id.toString()))
+                        moved++
                     }
                 }
-            }
-            for ((id, obj) in updates) {
-                db.update("auto_media", android.content.ContentValues().apply { put("payload", obj.toString()) }, "id=?", arrayOf(id.toString()))
-            }
-        } finally { db.close() }
-        android.util.Log.d("xgrab-migrate", "auto done moved=" + moved + " target=" + to.absolutePath)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
         return moved
     }
 
@@ -137,54 +162,37 @@ class NativeRepository(private val activity: Activity) {
         return File(root, ".media")
     }
 
-    fun migrateLocalMedia(): Int {
+    fun migrateLocalMedia(): Int = migrateMediaPaths { path ->
         val dir = localMediaDir()
-        dir.mkdirs()
-        val db = openDb()
-        var moved = 0
-        try {
-            val rows = db.rawQuery("SELECT id,payload FROM local_media", null)
-            val updates = ArrayList<Pair<Long, JSONObject>>()
-            rows.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(0)
-                    val obj = runCatching { JSONObject(c.getString(1)) }.getOrNull() ?: continue
-                    val path = obj.optString("path")
-                    if (path.isBlank() || path.startsWith(dir.absolutePath + "/")) continue
-                    val source = File(path)
-                    if (!source.isFile) continue
-                    val dest = File(dir, source.name)
-                    if (!dest.exists()) {
-                        runCatching { source.copyTo(dest, overwrite = false) }.getOrElse { continue }
-                    }
-                    obj.put("path", dest.absolutePath)
-                    obj.put("uri", Uri.fromFile(dest).toString())
-                    updates.add(id to obj)
-                }
-            }
-            for ((id, obj) in updates) {
-                val values = android.content.ContentValues().apply { put("payload", obj.toString()) }
-                db.update("local_media", values, "id=?", arrayOf(id.toString()))
-                moved++
-            }
-        } finally { db.close() }
-        return moved
+        if(path.startsWith(dir.absolutePath + "/")) null else File(dir, File(path).name)
     }
 
     fun setStorageMode(mode: String): File {
+        require(mode in listOf("shared", "private"))
         val current = dbFile()
         val target = if (mode == "shared") sharedDbFile() else privateDbFile()
-        if (target != current) {
-            target.parentFile?.mkdirs()
-            if (current.isFile) current.copyTo(target, overwrite = true)
+        if (target != current && current.isFile) {
+            openDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() } }
+            openDb(target).use { db ->
+                db.execSQL("ATTACH DATABASE ? AS previous", arrayOf(current.absolutePath))
+                try {
+                    db.beginTransaction()
+                    try {
+                        for(table in listOf("local_media", "auto_media", "moves", "app_state")) {
+                            db.execSQL("INSERT OR IGNORE INTO $table SELECT * FROM previous.$table")
+                        }
+                        db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                } finally { db.execSQL("DETACH DATABASE previous") }
+            }
         }
         prefs.edit().putString("mode", mode).apply()
         return target
     }
 
-    fun openDb(): SQLiteDatabase {
-        dbFile().parentFile?.mkdirs()
-        val db = SQLiteDatabase.openOrCreateDatabase(dbFile(), null)
+    fun openDb(file: File = dbFile()): SQLiteDatabase {
+        file.parentFile?.mkdirs()
+        val db = SQLiteDatabase.openOrCreateDatabase(file, null)
         db.execSQL("CREATE TABLE IF NOT EXISTS local_media (id INTEGER PRIMARY KEY, path TEXT NOT NULL, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS auto_media (id INTEGER PRIMARY KEY, path TEXT NOT NULL, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
@@ -207,46 +215,22 @@ class NativeRepository(private val activity: Activity) {
     }
 
     private fun groupGalleryPages(input: List<NativeMedia>): List<NativeMedia> {
-        val store = GroupRuleStore()
-        val rules = store.load().filter { it.enabled }
-        fun pageInfo(item: NativeMedia): Pair<String, Int>? {
-            if (item.category != "P") return null
-            val path = item.path
-            val folder = path.substringBeforeLast('/', "")
-            val file = path.substringAfterLast('/')
-            val stem = file.substringBeforeLast('.', file)
-            val rule = rules.filter { store.matches(it, path, folder.substringAfterLast('/')) }.maxByOrNull { it.scope.length }
-            val ruleKey = rule?.let { store.key(it, path, folder, stem) }?.let { "rule|" + rule.id + "|" + it }
-            val suffixKey = runCatching {
-                val m = Regex("""^(.*)_p(\d+)(?:_[^/]*)?$""", RegexOption.IGNORE_CASE).matchEntire(stem)
-                if (m != null) folder + "|" + m.groupValues[1].lowercase() to (m.groupValues[2].toIntOrNull() ?: 0) else null
-            }.getOrNull()
-            if (ruleKey != null) {
-                val idx = Regex("""_p(\d+)(?:_[^/]*)?$""", RegexOption.IGNORE_CASE).find(stem)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                return ruleKey to idx
-            }
-            return suffixKey
-        }
-        val pages = HashMap<String, MutableList<Pair<Int, NativeMedia>>>()
+        val matcher = GalleryMatcher(groupStore.load())
+        val grouped = LinkedHashMap<String, MutableList<NativeMedia>>()
         for (item in input) {
-            val info = pageInfo(item) ?: continue
-            pages.getOrPut(info.first) { ArrayList() }.add(info.second to item)
+            val key = if (item.category == "P") matcher.key(item.path) else null
+            grouped.getOrPut(key ?: "file|" + item.path) { ArrayList() }.add(item)
         }
-        val result = ArrayList<NativeMedia>(input.size)
-        val seen = HashSet<String>()
-        for (item in input) {
-            val info = pageInfo(item)
-            if (info == null) { result.add(item); continue }
-            if (!seen.add(info.first)) continue
-            val group = pages[info.first]?.sortedBy { it.first } ?: listOf(info.second to item)
-            if (group.size <= 1) result.add(item)
-            else result.add(item.copy(path = group.first().second.path, id = group.first().second.id, gallery = group.map { it.second.path }))
+        return grouped.values.map { group ->
+            val paths = sortedGallery(group.flatMap { it.gallery.ifEmpty { listOf(it.path) } })
+            val first = group.firstOrNull { it.path == paths.first() } ?: group.first()
+            if (first.category != "P" || paths.size <= 1) first
+            else first.copy(gallery = paths, favorite = group.any { it.favorite })
         }
-        return result
     }
 
     private fun readFolders(): List<FolderSpec> {
-        val config = File(Environment.getExternalStorageDirectory(), "Download/xgrab/sync-folders.json")
+        val config = syncFile
         val out = ArrayList<FolderSpec>()
         runCatching {
             val array = JSONArray(config.readText())
@@ -269,8 +253,8 @@ class NativeRepository(private val activity: Activity) {
                 out.add(FolderSpec(root, o.optBoolean("recursive", true), mode, suffix))
             }
         }
-        if (out.isEmpty()) {
-            val root = File(Environment.getExternalStorageDirectory(), "Download/xgrab/.auto_include")
+        if (out.isEmpty() && !config.isFile) {
+            val root = File(storageRoot(), ".auto_include")
             if (root.isDirectory) out.add(FolderSpec(root, true, "suffix", "_p\\d+$"))
         }
         return out
@@ -280,9 +264,7 @@ class NativeRepository(private val activity: Activity) {
         val folders = readFolders()
         if (folders.isEmpty()) return 0
         val allRoots = folders.map { it.path.absolutePath }
-        val groupStore = GroupRuleStore()
-        val groupRules = groupStore.load().filter { it.enabled }
-        val postStore = PostRuleStore()
+        val matcher = GalleryMatcher(groupStore.load())
         val groups = LinkedHashMap<String, MutableList<File>>()
         for (spec in folders) {
             val nested = allRoots.filter { it != spec.path.absolutePath && it.startsWith(spec.path.absolutePath + "/") }
@@ -296,22 +278,8 @@ class NativeRepository(private val activity: Activity) {
                     if (nested.none { file.absolutePath.startsWith(it + "/") }) files.add(file)
                 }
             for (file in files) {
-                val dir = file.parentFile ?: continue
-                val stem = file.name.substringBeforeLast('.', file.name)
-                val eh = Regex("^(\\d{6,}-|\\d{15,20}$)").containsMatchIn(dir.name)
-                val rule = groupRules.filter { groupStore.matches(it, file.absolutePath, dir.name) }.maxByOrNull { it.scope.length }
-                val ruleKey = rule?.let { r -> groupStore.key(r, file.absolutePath, dir.absolutePath, stem)?.let { "rule|" + r.id + "|" + it } }
-                val key = ruleKey ?: when (spec.groupMode) {
-                    "folder" -> spec.path.absolutePath + "|" + dir.absolutePath
-                    "suffix" -> if (eh) {
-                        spec.path.absolutePath + "|" + dir.absolutePath
-                    } else {
-                        spec.path.absolutePath + "|" + dir.absolutePath + "/" +
-                            stem.replace(Regex(spec.suffix, RegexOption.IGNORE_CASE), "")
-                    }
-                    else -> spec.path.absolutePath + "|" + file.absolutePath
-                }
-                groups.getOrPut(key) { ArrayList() }.add(file)
+                val key = if (mediaKind(mediaExt(file.name)) == "P") matcher.key(file.absolutePath) else null
+                groups.getOrPut(key ?: "file|" + file.absolutePath) { ArrayList() }.add(file)
             }
         }
         android.util.Log.d("xgrab-scan", "folders=" + folders.size + " groups=" + groups.size)
@@ -319,9 +287,15 @@ class NativeRepository(private val activity: Activity) {
         val now = System.currentTimeMillis()
         try {
             db.beginTransaction()
-            db.delete("auto_media", null, null)
+            val existing = HashMap<String, JSONObject>()
+            db.rawQuery("SELECT payload FROM auto_media", null).use { c -> while (c.moveToNext()) {
+                val old = runCatching { JSONObject(c.getString(0)) }.getOrNull() ?: continue
+                existing[old.optString("path")] = old
+                old.optJSONArray("gallery")?.let { pages -> for (i in 0 until pages.length()) existing[pages.optString(i)] = old }
+            } }
+            val scanned = HashSet<String>()
             for (groupFiles in groups.values) {
-                groupFiles.sortBy { it.name }
+                groupFiles.sortWith(compareBy<File> { galleryPageNumber(it.absolutePath) }.thenBy { it.name })
                 val first = groupFiles.first()
                 val path = first.absolutePath
                 val ext = mediaExt(path)
@@ -340,31 +314,50 @@ class NativeRepository(private val activity: Activity) {
                 }
                 val gallery = JSONArray()
                 groupFiles.forEach { gallery.put(it.absolutePath) }
-                val obj = JSONObject().apply {
+                val previousRows = groupFiles.mapNotNull { existing[it.absolutePath] }.distinct()
+                val previous = previousRows.firstOrNull()
+                val obj = previous?.let { JSONObject(it.toString()) } ?: JSONObject()
+                obj.apply {
                     put("id", id)
                     put("origin", "auto_sync")
-                    put("post_id", postId)
-                    put("post_url", postUrl ?: JSONObject.NULL)
+                    if (postId.isNotBlank()) put("post_id", postId)
+                    if (postUrl != null) put("post_url", postUrl)
                     put("media_index", 0)
                     put("path", path)
                     put("uri", Uri.fromFile(first).toString())
                     put("filename", first.name)
                     put("ext", ext)
                     put("category", mediaKind(ext))
-                    put("gender", JSONObject.NULL)
-                    put("style", JSONObject.NULL)
-                    put("text", title)
-                    put("author_name", author ?: JSONObject.NULL)
+                    if (!has("gender")) put("gender", JSONObject.NULL)
+                    if (!has("style")) put("style", JSONObject.NULL)
+                    for (key in listOf("gender", "style")) {
+                        if (isNull(key)) previousRows.firstOrNull { !it.isNull(key) }?.let { put(key, it.get(key)) }
+                    }
+                    if (previousRows.any { it.optBoolean("favorite", false) }) put("favorite", true)
+                    if (isNull("text") || optString("text").isBlank()) put("text", title)
+                    if (isNull("author_name") || !has("author_name")) put("author_name", author ?: JSONObject.NULL)
+                    put("size", groupFiles.sumOf { it.length() })
                     put("gallery", gallery)
                     put("local", true)
-                    put("created_at", first.lastModified().takeIf { it > 0L } ?: now)
+                    if (!has("created_at")) put("created_at", first.lastModified().takeIf { it > 0L } ?: now)
                 }
                 val values = android.content.ContentValues().apply {
                     put("id", id)
                     put("path", path)
                     put("payload", obj.toString())
                 }
-                db.insertWithOnConflict("auto_media", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                check(db.insertWithOnConflict("auto_media", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "扫描入库失败" }
+                scanned.add(path)
+            }
+            // Only remove old scan rows from enabled roots. Direct downloads,
+            // disabled folders and imports remain authoritative outside them.
+            db.rawQuery("SELECT id,path FROM auto_media", null).use { c ->
+                val stale = ArrayList<Long>()
+                while (c.moveToNext()) {
+                    val path = c.getString(1)
+                    if (allRoots.any { path.startsWith(it + "/") } && path !in scanned) stale.add(c.getLong(0))
+                }
+                for (id in stale) db.delete("auto_media", "id=?", arrayOf(id.toString()))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -375,8 +368,17 @@ class NativeRepository(private val activity: Activity) {
     }
 
     fun addDownloadedPost(post: XPost, files: List<File>): Boolean {
-        val usable = files.filter { it.isFile && it.length() > 0L }
-        if (usable.isEmpty()) return false
+        require(files.size == post.media.size && files.all { it.isFile && it.length() > 0L }) { "下载文件缺失，无法入库" }
+        val images = files.indices.filter { post.media[it].category == "P" }
+        var success = true
+        if (images.isNotEmpty()) success = storeDownloadedGroup(post.copy(media = images.map { post.media[it] }), images.map { files[it] }) && success
+        for (i in files.indices.filter { post.media[it].category != "P" }) {
+            success = storeDownloadedGroup(post.copy(media = listOf(post.media[i])), listOf(files[i])) && success
+        }
+        return success
+    }
+
+    private fun storeDownloadedGroup(post: XPost, usable: List<File>): Boolean {
         val first = usable.first()
         val ext = mediaExt(first.absolutePath)
         val gallery = JSONArray()
@@ -398,19 +400,22 @@ class NativeRepository(private val activity: Activity) {
             put("author_name", post.author.ifBlank { JSONObject.NULL })
             put("gallery", gallery)
             put("favorite", false)
-            put("size", first.length())
+            put("size", usable.sumOf { it.length() })
             put("created_at", first.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
         }
         val db = openDb()
         val mediaId = stableMediaId(first.absolutePath)
         return try {
-            db.delete("auto_media", "id=?", arrayOf(mediaId.toString()))
+            db.rawQuery("SELECT payload FROM auto_media WHERE id=?", arrayOf(mediaId.toString())).use { c -> if (c.moveToFirst()) {
+                val old = JSONObject(c.getString(0))
+                for (key in listOf("favorite", "gender", "style", "created_at")) if (old.has(key)) obj.put(key, old.get(key))
+            } }
             val values = android.content.ContentValues().apply {
                 put("id", mediaId)
                 put("path", first.absolutePath)
                 put("payload", obj.toString())
             }
-            db.insertWithOnConflict("auto_media", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) >= 0
+            db.insertWithOnConflict("auto_media", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) != -1L
         } finally {
             db.close()
         }
@@ -438,17 +443,21 @@ class NativeRepository(private val activity: Activity) {
 
     fun deleteMedia(id: Long): Boolean {
         val db = openDb()
-        var path: String? = null
+        val paths = HashSet<String>()
         try {
             for (table in listOf("local_media", "auto_media")) {
-                db.rawQuery("SELECT path FROM " + table + " WHERE id=?", arrayOf(id.toString())).use { c ->
-                    if (c.moveToFirst()) path = c.getString(0)
+                db.rawQuery("SELECT payload FROM " + table + " WHERE id=?", arrayOf(id.toString())).use { c ->
+                    if (c.moveToFirst()) {
+                        val obj = JSONObject(c.getString(0))
+                        paths.add(obj.getString("path"))
+                        obj.optJSONArray("gallery")?.let { pages -> for(i in 0 until pages.length()) paths.add(pages.getString(i)) }
+                    }
                 }
                 db.delete(table, "id=?", arrayOf(id.toString()))
             }
             db.delete("moves", "id=?", arrayOf(id.toString()))
         } finally { db.close() }
-        path?.let { runCatching { File(it).delete() } }
+        paths.forEach { runCatching { File(it).delete() } }
         return true
     }
 

@@ -1,0 +1,170 @@
+package com.cicerocole.xgrab.nativeapp
+
+import android.app.Instrumentation
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Bundle
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.util.zip.ZipFile
+
+/** Uses isolated private files/preferences; never changes the user's catalog. */
+class RegressionInstrumentation : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    override fun onStart() {
+        val result = Bundle()
+        val passed = ArrayList<String>()
+        val root = File(targetContext.cacheDir, "regression-${System.nanoTime()}").apply { mkdirs() }
+        val ctx = object : ContextWrapper(targetContext) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = root
+            override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
+            override fun getDatabasePath(name: String): File = File(root, name)
+            override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("regression.$name", mode)
+        }
+        fun test(name: String, block: () -> Unit) { block(); passed.add(name) }
+        try {
+            ctx.getSharedPreferences("xgrab.capture.queue", 0).edit().clear().commit()
+            ctx.getSharedPreferences("xgrab.storage", 0).edit().clear().putString("mode", "private").commit()
+            test("URL suffix and encoded separators") {
+                check(capturePostIds("https://x.com/a/status/910031516746514432/video/1?a=b") == listOf("910031516746514432"))
+                check(capturePostIds("https://twitter.com%2Fa%2Fstatus%2F910031516746514432") == listOf("910031516746514432"))
+                check(capturePostIds("unrelated 910031516746514432 text").isEmpty())
+            }
+            test("Concurrent queue writes and re-download") {
+                val threads = (0 until 30).map { n -> Thread { CaptureQueue(ctx).add(listOf("https://x.com/a/status/${910031516746514432L+n}")) }.apply { start() } }
+                threads.forEach { it.join() }
+                val queue = CaptureQueue(ctx)
+                check(queue.list().size == 30)
+                val job = queue.list().first()
+                queue.update(job.copy(state = "done")); queue.add(listOf(job.url))
+                check(queue.list().last().state == "queued")
+                queue.setLimit(1); queue.add(listOf("https://x.com/a/status/910031516746514499"))
+                check(queue.list().size == 31)
+                queue.update(job.copy(state = "failed")); queue.retryFailed()
+                check(queue.list().none { it.state == "failed" })
+            }
+            test("Incomplete download retains original; retry replaces it") {
+                val file = File(root, "download.mp4").apply { writeText("original") }
+                check(runCatching { saveMediaDownload("short".byteInputStream(), file, 30) }.isFailure)
+                check(file.readText() == "original")
+                val broken = object : InputStream() { var n = 0; override fun read(): Int { if(n++ > 4) error("interrupted"); return 1 } }
+                check(runCatching { saveMediaDownload(broken, file, -1) }.isFailure)
+                check(file.readText() == "original" && !File(root, ".download.mp4.part").exists())
+                saveMediaDownload("new data".byteInputStream(), file, 8); check(file.readText() == "new data")
+            }
+            val rules = GroupRuleStore(File(root, "groups.json"))
+            val repo = NativeRepository(ctx, rules, PostRuleStore(File(root, "posts.json")), File(root, "sync.json"))
+            val mediaRoot = File(repo.storageRoot(), ".auto_include").apply { mkdirs() }
+            test("Gallery fallback matching and numeric order") {
+                val matcher = GalleryMatcher(listOf(GroupRule("specific", "", ".media", true, "suffix", "_never$"), GroupRule("fallback", "", "", true, "suffix", "_p\\d+(?:_[^/]*)?$")))
+                check(matcher.key("/x/.media/116499156_p0_master1200.jpg") == matcher.key("/x/.media/116499156_p2_master1200.jpg"))
+                check(matcher.key("/x/0328_128709550_p22.png") != null)
+                check(sortedGallery(listOf("x_p10.png", "x_p2.png", "x_p0.png")) == listOf("x_p0.png", "x_p2.png", "x_p10.png"))
+                rules.save(emptyList()); check(rules.load().isEmpty()); rules.save(rules.defaults())
+            }
+            test("Rescan retains labels/favorites and keeps videos separate") {
+                for(n in listOf(0,2,10)) File(mediaRoot, "0328_128709550_p$n.png").writeText("image$n")
+                val videos = File(mediaRoot, "X/910031516746514432").apply { mkdirs() }
+                File(videos, "one.mp4").writeText("video1"); File(videos, "two.mp4").writeText("video2")
+                File(root, "sync.json").writeText(JSONArray().put(JSONObject().put("path", mediaRoot.absolutePath).put("enabled",true).put("recursive",true)).toString())
+                check(repo.scanAutoInclude() == 3)
+                val gallery = repo.loadMedia().single { it.category == "P" }
+                check(gallery.gallery.size == 3 && gallery.gallery[1].endsWith("_p2.png"))
+                repo.updateMeta(gallery.id,"G","R",true); repo.scanAutoInclude()
+                val again = repo.loadMedia().single { it.category == "P" }
+                check(again.favorite && again.gender == "G" && again.style == "R")
+                check(repo.loadMedia().count { it.category == "V" } == 2)
+            }
+            test("Favorite filter, stable random, acquisition-time sorting") {
+                val media = repo.loadMedia()
+                check(filteredForPlayback(media,PlayFilter(category="FAV")).size == 1)
+                val filter = PlayFilter(mode="random",randomSeed=42)
+                check(filteredForPlayback(media,filter) == filteredForPlayback(media.reversed(),filter))
+                check(filteredForPlayback(media.mapIndexed { i,m -> m.copy(createdAt=i.toLong()) },PlayFilter()).map { it.createdAt } == listOf(2L,1L,0L))
+            }
+            test("Gallery ZIP completeness and additive restore") {
+                val selection = SelectionZip.export(ctx,listOf(repo.loadMedia().single { it.category == "P" }))
+                try { ZipFile(selection).use { check(it.size()==3) } } finally { selection.delete() }
+                val backup = BackupZip.export(ctx,repo)
+                try {
+                    ZipFile(backup).use { zip -> check(zip.entries().asSequence().count { it.name.startsWith("media/") } == 5) }
+                    check(BackupZip.import(ctx,repo,Uri.fromFile(backup)) == 0)
+                    repo.openDb().use { it.execSQL("DELETE FROM auto_media") }
+                    check(BackupZip.import(ctx,repo,Uri.fromFile(backup)) == 3)
+                    val gallery = repo.loadMedia().single { it.category == "P" }
+                    check(gallery.favorite && gallery.gender=="G" && gallery.gallery.size==3 && gallery.gallery.all { File(it).isFile })
+                    check(BackupZip.import(ctx,repo,Uri.fromFile(backup)) == 0)
+                } finally { backup.delete() }
+            }
+            test("Gallery migration updates every page and indexed path") {
+                val original = repo.loadMedia().single { it.category == "P" }
+                val sources = original.gallery.mapIndexed { i, path ->
+                    File(root, "external/fixture_p$i.png").apply { parentFile?.mkdirs(); File(path).copyTo(this) }.absolutePath
+                }
+                repo.openDb().use { db ->
+                    db.rawQuery("SELECT payload FROM auto_media WHERE id=?", arrayOf(original.id.toString())).use { c ->
+                        check(c.moveToFirst())
+                        val payload = JSONObject(c.getString(0)).put("path", sources.first()).put("gallery", JSONArray(sources))
+                        db.execSQL("UPDATE auto_media SET path=?,payload=? WHERE id=?", arrayOf(sources.first(),payload.toString(),original.id))
+                    }
+                }
+                val before = repo.loadMedia().single { it.category == "P" }
+                check(repo.migrateLocalMedia() == 1)
+                val after = repo.loadMedia().single { it.category == "P" }
+                check(after.gallery.size == 3 && after.gallery.all { File(it).isFile && it.startsWith(repo.localMediaDir().absolutePath) })
+                check(before.gallery.all { File(it).isFile })
+                repo.openDb().use { db -> db.rawQuery("SELECT path,payload FROM auto_media", null).use { c -> while(c.moveToNext()) {
+                    check(c.getString(0) == JSONObject(c.getString(1)).getString("path"))
+                } } }
+            }
+            test("Database merge keeps existing metadata") {
+                val source = File(root,"merge.db")
+                repo.openDb(source).use { db ->
+                    val payload = JSONObject().put("id",777777).put("path",File(root,"merge.png").absolutePath).toString()
+                    db.execSQL("INSERT INTO local_media(id,path,payload) VALUES(?,?,?)",arrayOf(777777,"merge",payload))
+                }
+                check(DatabaseBackup.import(ctx,Uri.fromFile(source)) == 1)
+                check(DatabaseBackup.import(ctx,Uri.fromFile(source)) == 0)
+                repo.openDb().use { it.execSQL("DELETE FROM local_media WHERE id=777777") }
+            }
+            test("ZIP traversal is rejected and temp cleaned") {
+                val bad = File(root,"bad.zip")
+                java.util.zip.ZipOutputStream(bad.outputStream()).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("../escaped")); zip.write(1); zip.closeEntry()
+                }
+                check(runCatching { BackupZip.import(ctx,repo,Uri.fromFile(bad)) }.isFailure)
+                check(!File(ctx.cacheDir,"escaped").exists())
+                check(ctx.cacheDir.listFiles()?.none { it.name.startsWith("xgrab-restore-") } == true)
+            }
+            test("16k isolated catalog") {
+                rules.save(emptyList())
+                repo.openDb().use { db -> db.beginTransaction(); try {
+                    for(i in 1..16000) {
+                        val path = File(root,"fixture-$i.png").absolutePath
+                        val payload = JSONObject().put("id",i).put("path",path).put("category","P").put("created_at",i).toString()
+                        db.execSQL("INSERT INTO local_media(id,path,payload) VALUES(?,?,?)",arrayOf(i,path,payload))
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() } }
+                val start = System.nanoTime()
+                val media = repo.loadMedia(validate=false)
+                check(media.size==16003 && filteredForPlayback(media,PlayFilter()).size==16003)
+                result.putLong("catalogLoadAndFilterMs",(System.nanoTime()-start)/1_000_000)
+            }
+            test("Diagnostic JSON escaping") {
+                NativeDiag.log(ctx,"test","line1\n\"line2\"")
+                File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }
+            }
+            result.putString("passed",passed.joinToString("\n")); result.putString("status","PASS ${passed.size} scenarios")
+            finish(Activity.RESULT_OK,result)
+        } catch(e: Throwable) {
+            result.putString("passed",passed.joinToString("\n")); result.putString("failure",android.util.Log.getStackTraceString(e))
+            finish(Activity.RESULT_CANCELED,result)
+        } finally { root.deleteRecursively() }
+    }
+}

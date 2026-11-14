@@ -54,6 +54,11 @@ class XClient(private val context: Context, private val cookies: CookieStore) {
             "?variables=" + URLEncoder.encode(vars.toString(), "UTF-8") +
             "&features=" + URLEncoder.encode(FEATURES, "UTF-8")
         val root = JSONObject(request(url))
+        root.optJSONArray("errors")?.let { errors ->
+            val code = errors.optJSONObject(0)?.optInt("code")
+            if (code in listOf(32, 89, 215)) throw IllegalStateException("X 登录已失效，请重新导入 Cookie")
+            if (code == 88) throw IllegalStateException("X 请求过于频繁，请稍后重试")
+        }
         var tweet = root.optJSONObject("data")?.optJSONObject("tweetResult")?.optJSONObject("result")
         if (tweet?.optJSONObject("tweet") != null) tweet = tweet.optJSONObject("tweet")
         val legacy = tweet?.optJSONObject("legacy") ?: throw IllegalStateException("帖子不可访问、已删除，或接口变化")
@@ -92,30 +97,43 @@ class XClient(private val context: Context, private val cookies: CookieStore) {
     }
 
     fun download(post: XPost, onProgress: (Int, Int) -> Unit = { _, _ -> }): List<File> {
-        val mode = context.getSharedPreferences("xgrab.storage", android.content.Context.MODE_PRIVATE).getString("mode", "shared")
-        val base = if (mode == "private") File(context.filesDir, "xgrab") else File(android.os.Environment.getExternalStorageDirectory(), "Download/xgrab")
+        val base = NativeRepository(context).storageRoot()
         val root = File(base, ".auto_include/X/" + post.id)
-        root.mkdirs()
+        check(root.isDirectory || root.mkdirs()) { "无法创建下载目录，请检查存储权限或空间" }
         val out = ArrayList<File>()
         post.media.forEachIndexed { index, m ->
-            val safeAuthor = post.author.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(32)
+            val safeAuthor = post.author.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").take(32)
             val safeScreen = post.screen.replace(Regex("[^A-Za-z0-9_]"), "_")
             val suffix = if (post.media.size > 1) "_p" + index else ""
             val file = File(root, safeAuthor + "_@" + safeScreen + "_" + post.id + suffix + "." + m.ext)
-            if (!file.isFile || file.length() == 0L) {
-                val conn = URL(m.url).openConnection() as HttpURLConnection
-                conn.connectTimeout = 25000
-                conn.readTimeout = 60000
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-                conn.setRequestProperty("Referer", "https://x.com/")
-                try {
-                    if (conn.responseCode !in 200..299) throw IllegalStateException("媒体下载失败 HTTP " + conn.responseCode)
-                    conn.inputStream.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
-                } finally { conn.disconnect() }
-            }
+            // Retry actually re-downloads; a nonzero partial file is never accepted.
+            val conn = URL(m.url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 25000
+            conn.readTimeout = 60000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+            conn.setRequestProperty("Referer", "https://x.com/")
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            try {
+                check(conn.responseCode == 200) { "媒体下载失败 HTTP " + conn.responseCode }
+                val expected = conn.getHeaderFieldLong("Content-Length", -1)
+                conn.inputStream.use { input -> saveMediaDownload(input, file, expected) }
+            } finally { conn.disconnect() }
             out.add(file)
             onProgress(index + 1, post.media.size)
         }
         return out
     }
+}
+
+internal fun saveMediaDownload(input: java.io.InputStream, destination: File, expected: Long) {
+    val temporary = File(destination.parentFile, "." + destination.name + ".part")
+    try {
+        val written = FileOutputStream(temporary).use { output ->
+            val bytes = input.copyTo(output)
+            output.fd.sync()
+            bytes
+        }
+        check(written > 0L && (expected < 0L || written == expected)) { "下载文件不完整，请重试" }
+        check(temporary.renameTo(destination)) { "下载完成但保存失败，请检查存储权限或空间" }
+    } finally { temporary.delete() }
 }

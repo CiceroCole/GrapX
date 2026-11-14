@@ -9,6 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.cicerocole.xgrab"
+        testInstrumentationRunner = "com.cicerocole.xgrab.nativeapp.RegressionInstrumentation"
         minSdk = 26
         targetSdk = 36
         versionCode = 200

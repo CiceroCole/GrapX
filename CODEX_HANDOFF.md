@@ -107,7 +107,7 @@ favorite, size, duration, created_at
 ## 5. 构建
 
 ```bash
-export HOME=/home/cicerocole/Drug/xgrab/.home
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export ANDROID_HOME=/home/cicerocole/Drug/xgrab/.android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
@@ -555,7 +555,7 @@ scrcpy           未在 PATH
 ### 12.6 构建与安装示例
 
 ~~~bash
-export HOME=/home/cicerocole/Drug/xgrab/.home
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export ANDROID_HOME=/home/cicerocole/Drug/xgrab/.android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
@@ -589,3 +589,8 @@ $ADB -s emulator-5554 logcat -d -v threadtime | grep -A40 -B5 'FATAL EXCEPTION'
 
 - 定位按钮：uiautomator dump。
 - UI 前后对比：screencap。
+
+
+## 本轮接手结果
+
+已完成下载队列、文件完整性、负数 rowid 成功判断、图集分组/保留元数据、播放生命周期和备份迁移修复。12 项隔离 Android 回归通过，正式包已生成并安装模拟器。详情与明确未覆盖项见 `TEST_REPORT.md` 顶部；历史真机数据不可当成本轮验证。当前仅 emulator-5554，用户手机未连接。

@@ -10,7 +10,7 @@ import java.util.Locale
 
 object DatabaseBackup {
     fun export(context: Context): File {
-        val repo = NativeRepository(context as android.app.Activity)
+        val repo = NativeRepository(context)
         repo.openDb().use { db -> db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() } }
         val source = repo.dbFile()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -22,7 +22,7 @@ object DatabaseBackup {
     }
 
     fun import(context: Context, uri: Uri): Int {
-        val repo = NativeRepository(context as android.app.Activity)
+        val repo = NativeRepository(context)
         val temp = File(context.cacheDir, "xgrab-import.db")
         context.contentResolver.openInputStream(uri)?.use { input ->
             temp.outputStream().use { output -> input.copyTo(output) }

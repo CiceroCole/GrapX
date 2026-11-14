@@ -19,7 +19,8 @@ object SelectionZip {
         val used = HashSet<String>()
         ZipOutputStream(FileOutputStream(zip)).use { zos ->
             for (item in items) {
-                val file = File(item.path)
+                for (path in item.gallery.ifEmpty { listOf(item.path) }) {
+                val file = File(path)
                 if (!file.isFile) continue
                 var name = file.name
                 var n = 1
@@ -31,6 +32,7 @@ object SelectionZip {
                 zos.putNextEntry(ZipEntry(name))
                 file.inputStream().use { it.copyTo(zos) }
                 zos.closeEntry()
+                }
             }
         }
         return zip

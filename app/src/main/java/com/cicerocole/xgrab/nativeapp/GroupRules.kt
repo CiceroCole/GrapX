@@ -14,11 +14,11 @@ data class GroupRule(
     val pattern: String,
 )
 
-class GroupRuleStore {
-    val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/group-rules.json")
+class GroupRuleStore(val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/group-rules.json")) {
 
     fun defaults(): MutableList<GroupRule> = mutableListOf(
-        GroupRule("pixiv-pages", "Pixiv 多页 _pN", ".auto_include", true, "suffix", """_p\d+$"""),
+        GroupRule("pixiv-pages", "Pixiv 多页 _pN", "", true, "suffix", """_p\d+$"""),
+        GroupRule("pixiv-local-pages", "Pixiv 本地多页", ".media", true, "suffix", """_p\d+(?:_[^/]*)?$"""),
         GroupRule("pixiv-master", "Pixiv _pN_作者", "", true, "suffix", """_p\d+_[^/]+$"""),
         GroupRule("x-tweet", "X 推文目录", ".auto_include/X", true, "folder", """^\d{15,20}$"""),
         GroupRule("eh-folder", "EhViewer 画廊目录", ".auto_include/EhViewer", true, "folder", """^\d{6,}-"""),
@@ -48,11 +48,13 @@ class GroupRuleStore {
                 }
             }
         }
-        if (out.isEmpty()) {
+        if (!file.isFile) {
             out.addAll(defaults())
             save(out)
-        } else if (out.none { it.id == "pixiv-master" }) {
-            out.add(defaults().first { it.id == "pixiv-master" })
+        }
+        val migration = File(file.parentFile, file.name + ".local-pages-v1")
+        if (!migration.exists()) {
+            if (out.none { it.id == "pixiv-local-pages" }) out.add(defaults().first { it.id == "pixiv-local-pages" })
             save(out)
         }
         return out
@@ -72,6 +74,7 @@ class GroupRuleStore {
         }
         file.parentFile?.mkdirs()
         file.writeText(arr.toString())
+        File(file.parentFile, file.name + ".local-pages-v1").writeText("1")
     }
 
     fun update(item: GroupRule): MutableList<GroupRule> {
@@ -132,3 +135,35 @@ class GroupRuleStore {
         }
     }
 }
+
+// Try rules in specificity order until one actually produces a key. A scope
+// match alone must not mask a later rule whose filename pattern matches.
+class GalleryMatcher(rules: List<GroupRule>) {
+    private val compiled = rules.filter { it.enabled }.sortedByDescending { it.scope.length }.map { rule ->
+        rule to runCatching { Regex(rule.pattern, RegexOption.IGNORE_CASE) }.getOrNull()
+    }
+    fun key(path: String): String? {
+        val folder = path.substringBeforeLast('/', "")
+        val stem = File(path).nameWithoutExtension
+        for ((rule, regex) in compiled) {
+            val scope = rule.scope.trim().trim('/')
+            if (scope.isNotBlank() && scope != "*" && !path.contains(scope)) continue
+            when (rule.mode) {
+                "folder" -> if (rule.pattern.isBlank() || regex?.containsMatchIn(File(folder).name) == true) return rule.id + "|" + folder
+                "suffix" -> if (rule.pattern.isNotBlank() && regex?.containsMatchIn(stem) == true) return rule.id + "|" + folder + "/" + regex.replace(stem, "")
+                "regex" -> {
+                    val match = regex?.find(stem) ?: continue
+                    val value = runCatching { match.groups["work"]?.value }.getOrNull()
+                        ?: match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.value
+                    return rule.id + "|" + folder + "/" + value
+                }
+            }
+        }
+        return null
+    }
+}
+
+private val pageSuffix = Regex("""_p(\d+)(?:_[^/]*)?$""", RegexOption.IGNORE_CASE)
+fun galleryPageNumber(path: String): Int = pageSuffix.find(File(path).nameWithoutExtension)?.groupValues?.get(1)?.toIntOrNull()
+    ?: File(path).nameWithoutExtension.toIntOrNull() ?: 0
+fun sortedGallery(paths: List<String>): List<String> = paths.distinct().sortedWith(compareBy<String> { galleryPageNumber(it) }.thenBy { it })
