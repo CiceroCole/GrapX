@@ -922,6 +922,9 @@ fun PlayerScreen(
 
 @Composable
 fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Unit = {}, onStyle: () -> Unit = {}, onAuthor: () -> Unit = {}, onShare: () -> Unit = {}, onDetail: () -> Unit = {}, onHorizontalSwipe: (Int) -> Unit = {}) {
+    var galleryIndex by remember(item.id, item.path) { mutableIntStateOf(0) }
+    val currentPath = item.gallery.getOrNull(galleryIndex) ?: item.path
+    val currentLabel = if (item.gallery.size > 1) File(currentPath).name else item.displayTitle
     val swipe = if ((item.category == "V" || item.category == "A") && item.gallery.size <= 1) {
         Modifier.pointerInput(item.path) {
             var total = 0f
@@ -943,7 +946,7 @@ fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Un
         when {
             item.isVideo -> VideoView(item)
             item.isAudio -> AudioPlayer(item)
-            item.gallery.size > 1 -> GalleryImage(item.gallery)
+            item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
             else -> LocalImage(item.path, Modifier.fillMaxSize())
         }
         Column(Modifier.align(Alignment.CenterEnd).padding(10.dp).offset(y = (-80).dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -956,7 +959,10 @@ fun MediaPage(item: NativeMedia, onFavorite: () -> Unit = {}, onGender: () -> Un
         }
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xAA000000)).padding(16.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
-            Text(item.displayTitle, color = Color(0xFFB9C1CD), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(currentLabel, color = Color(0xFFB9C1CD), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.gallery.size > 1) {
+                Text((galleryIndex + 1).toString() + " / " + item.gallery.size, color = Color(0xFF7F8794), fontSize = 10.sp)
+            }
             if (item.gender == null || (item.category != "A" && item.style == null)) {
                 Text("缺：" + listOfNotNull(if (item.gender == null) "性别" else null, if (item.category != "A" && item.style == null) "风格" else null).joinToString(" / "), color = Color(0xFFF5C451), fontSize = 10.sp)
             }
@@ -1033,8 +1039,9 @@ fun LocalImage(path: String, modifier: Modifier) {
 }
 
 @Composable
-fun GalleryImage(gallery: List<String>) {
+fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
     var page by remember { mutableIntStateOf(0) }
+    LaunchedEffect(page) { onPageChange(page) }
     var drag by remember { mutableFloatStateOf(0f) }
     Box(
         Modifier.fillMaxSize().pointerInput(gallery) {
