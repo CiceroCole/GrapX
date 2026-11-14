@@ -374,6 +374,48 @@ class NativeRepository(private val activity: Activity) {
         return groups.size
     }
 
+    fun addDownloadedPost(post: XPost, files: List<File>): Boolean {
+        val usable = files.filter { it.isFile && it.length() > 0L }
+        if (usable.isEmpty()) return false
+        val first = usable.first()
+        val ext = mediaExt(first.absolutePath)
+        val gallery = JSONArray()
+        if (usable.size > 1) usable.forEach { gallery.put(it.absolutePath) }
+        val obj = JSONObject().apply {
+            put("id", stableMediaId(first.absolutePath))
+            put("origin", "auto_sync")
+            put("post_id", post.id)
+            put("post_url", "https://x.com/i/status/" + post.id)
+            put("media_index", 0)
+            put("path", first.absolutePath)
+            put("uri", Uri.fromFile(first).toString())
+            put("filename", first.name)
+            put("ext", ext)
+            put("category", post.media.firstOrNull()?.category ?: mediaKind(ext))
+            put("gender", JSONObject.NULL)
+            put("style", JSONObject.NULL)
+            put("text", post.text.ifBlank { JSONObject.NULL })
+            put("author_name", post.author.ifBlank { JSONObject.NULL })
+            put("gallery", gallery)
+            put("favorite", false)
+            put("size", first.length())
+            put("created_at", first.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
+        }
+        val db = openDb()
+        val mediaId = stableMediaId(first.absolutePath)
+        return try {
+            db.delete("auto_media", "id=?", arrayOf(mediaId.toString()))
+            val values = android.content.ContentValues().apply {
+                put("id", mediaId)
+                put("path", first.absolutePath)
+                put("payload", obj.toString())
+            }
+            db.insertWithOnConflict("auto_media", null, values, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) >= 0
+        } finally {
+            db.close()
+        }
+    }
+
     fun updateMeta(id: Long, gender: String?, style: String?, favorite: Boolean?): NativeMedia? {
         val db = openDb()
         try {

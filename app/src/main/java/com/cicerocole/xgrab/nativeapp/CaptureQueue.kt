@@ -96,7 +96,6 @@ object CaptureProcessor {
         scope.launch {
             val queue = CaptureQueue(activity)
             val client = XClient(activity, cookies)
-            var changed = false
             try {
                 while (true) {
                     val job = queue.list().firstOrNull { it.state == "queued" || it.state == "running" } ?: break
@@ -104,16 +103,14 @@ object CaptureProcessor {
                     notify(onChanged)
                     try {
                         val post = client.resolve(job.postId)
-                        client.download(post)
+                        val files = client.download(post)
+                        repo.addDownloadedPost(post, files)
                         queue.update(job.copy(state = "done", error = null))
-                        changed = true
                     } catch (e: Exception) {
                         queue.update(job.copy(state = "failed", error = e.message ?: "下载失败"))
                         notify(onChanged)
                     }
                 }
-                if (changed) runCatching { repo.scanAutoInclude() }
-                    .onFailure { android.util.Log.e("xgrab-capture", "post-download scan failed", it) }
             } finally {
                 running.set(false)
                 notify(onChanged)
