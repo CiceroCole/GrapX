@@ -182,6 +182,12 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         }
             .onFailure { error = it.message; loading = false; NativeDiag.log(activity, "catalog.load.failed", it.message ?: "") }
     }
+    val sharedPrefs = remember { PlaybackPrefs(activity) }
+    var sharedFilter by remember { mutableStateOf(sharedPrefs.load()) }
+    fun setSharedFilter(next: PlayFilter) {
+        sharedFilter = next
+        sharedPrefs.save(next)
+    }
     Scaffold(
         containerColor = Color(0xFF08080A),
         bottomBar = {
@@ -196,8 +202,8 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> CaptureScreen(repo, cookies, initialCapture) { reloadKey++ }
-                1 -> MediaGrid(items, loading, error, repo, { reloadKey++ }) { item -> playTarget = item.id; tab = 2 }
-                2 -> PlaybackTab(items, repo, initialId = playTarget, onTargetConsumed = { playTarget = null }) { reloadKey++ }
+                1 -> MediaGrid(items, loading, error, repo, sharedFilter, { setSharedFilter(it) }, { reloadKey++ }) { item -> playTarget = item.id; tab = 2 }
+                2 -> PlaybackTab(items, repo, sharedFilter, { setSharedFilter(it) }, initialId = playTarget, onTargetConsumed = { playTarget = null }) { reloadKey++ }
                 else -> SettingsScreen(repo, cookies, items.size) { reloadKey++ }
             }
         }
@@ -356,17 +362,14 @@ fun MediaGrid(
     loading: Boolean,
     error: String?,
     repo: NativeRepository,
+    filter: PlayFilter,
+    onFilterChange: (PlayFilter) -> Unit,
     onChanged: () -> Unit,
     onOpen: (NativeMedia) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var listMode by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf("ALL") }
-    var gender by remember { mutableStateOf("ALL") }
-    var style by remember { mutableStateOf("ALL") }
-    var order by remember { mutableStateOf("time") }
-    var mode by remember { mutableStateOf("default") }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showClassify by remember { mutableStateOf(false) }
@@ -376,11 +379,11 @@ fun MediaGrid(
     var message by remember { mutableStateOf<String?>(null) }
     val selectedItems = items.filter { it.id in selected }
 
-    var shown = when (filter) { "ALL" -> items; "FAV" -> items.filter { it.favorite }; else -> items.filter { it.category == filter } }
-    if (gender != "ALL") shown = shown.filter { it.gender == gender }
-    if (style != "ALL") shown = shown.filter { it.style == style }
-    shown = when (order) { "size" -> shown.sortedByDescending { it.size }; "duration" -> shown.sortedByDescending { it.duration ?: 0.0 }; else -> shown }
-    shown = when (mode) {
+    var shown = when (filter.category) { "ALL" -> items; "FAV" -> items.filter { it.favorite }; else -> items.filter { it.category == filter.category } }
+    if (filter.gender != "ALL") shown = shown.filter { it.gender == filter.gender }
+    if (filter.style != "ALL") shown = shown.filter { it.style == filter.style }
+    shown = when (filter.order) { "size" -> shown.sortedByDescending { it.size }; "duration" -> shown.sortedByDescending { it.duration ?: 0.0 }; else -> shown }
+    shown = when (filter.mode) {
         "favorites" -> shown.filter { it.favorite }
         "uncategorized" -> shown.filter { it.gender == null || (it.category != "A" && it.style == null) }
         "random" -> shown.shuffled()
@@ -412,26 +415,26 @@ fun MediaGrid(
         if (!selecting) {
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("ALL" to "全部", "P" to "图片", "V" to "视频", "A" to "音频", "FAV" to "收藏").forEach { (key, label) ->
-                    TextButton(onClick = { filter = key }) {
-                        Text(if (filter == key) "● " + label else label, color = if (filter == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 12.sp)
+                    TextButton(onClick = { onFilterChange(filter.copy(category = key)) }) {
+                        Text(if (filter.category == key) "● " + label else label, color = if (filter.category == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 12.sp)
                     }
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("ALL" to "性别", "B" to "B", "G" to "G").forEach { (key, label) ->
-                    TextButton(onClick = { gender = key }) { Text(if (gender == key) "● " + label else label, color = if (gender == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(filter.copy(gender = key)) }) { Text(if (filter.gender == key) "● " + label else label, color = if (filter.gender == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
                 listOf("ALL" to "风格", "R" to "R", "C" to "C").forEach { (key, label) ->
-                    TextButton(onClick = { style = key }) { Text(if (style == key) "● " + label else label, color = if (style == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(filter.copy(style = key)) }) { Text(if (filter.style == key) "● " + label else label, color = if (filter.style == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
                 listOf("time" to "时间", "size" to "大小", "duration" to "时长").forEach { (key, label) ->
-                    TextButton(onClick = { order = key }) { Text(if (order == key) "● " + label else label, color = if (order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(filter.copy(order = key)) }) { Text(if (filter.order == key) "● " + label else label, color = if (filter.order == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("模式", color = Color(0xFF7F8794), fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp, end = 4.dp))
                 listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机").forEach { (key, label) ->
-                    TextButton(onClick = { mode = key }) { Text(if (mode == key) "● " + label else label, color = if (mode == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
+                    TextButton(onClick = { onFilterChange(filter.copy(mode = key)) }) { Text(if (filter.mode == key) "● " + label else label, color = if (filter.mode == key) Color(0xFF4DA3FF) else Color(0xFF9AA3B2), fontSize = 11.sp) }
                 }
             }
         } else {
@@ -629,13 +632,14 @@ private fun FilterSection(label: String, options: List<Pair<String, String>>, se
 fun PlaybackTab(
     items: List<NativeMedia>,
     repo: NativeRepository,
+    filter: PlayFilter,
+    onFilterChange: (PlayFilter) -> Unit,
     initialId: Long? = null,
     onTargetConsumed: () -> Unit = {},
     onChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { PlaybackPrefs(context) }
-    var filter by remember { mutableStateOf(prefs.load()) }
     var showFilter by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<NativeMedia?>(null) }
     var authorPage by remember { mutableStateOf<String?>(null) }
@@ -644,16 +648,15 @@ fun PlaybackTab(
     LaunchedEffect(initialId) {
         if (initialId != null) {
             targetId = initialId
-            filter = PlayFilter(order = filter.order)
+            onFilterChange(PlayFilter(order = filter.order))
             onTargetConsumed()
         }
     }
-    LaunchedEffect(filter) { prefs.save(filter) }
     val filtered = remember(items, filter) { filteredForPlayback(items, filter) }
     val initial = filtered.indexOfFirst { it.id == (startId ?: targetId ?: prefs.lastId()) }.coerceAtLeast(0)
     if (authorPage != null) {
         AuthorPage(authorPage!!, items, onBack = { authorPage = null }) { item ->
-            filter = filter.copy(author = item.author)
+            onFilterChange(filter.copy(author = item.author))
             startId = item.id
             authorPage = null
         }
@@ -664,7 +667,7 @@ fun PlaybackTab(
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text("没有符合条件的媒体", color = Color(0xFF9AA3B2))
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = { filter = PlayFilter() }) { Text("重置筛选") }
+                Button(onClick = { onFilterChange(PlayFilter()) }) { Text("重置筛选") }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -674,7 +677,7 @@ fun PlaybackTab(
                     Spacer(Modifier.width(12.dp))
                     TextButton(onClick = { showFilter = true }) { Text("☰ 筛选", color = Color.White, fontSize = 12.sp) }
                     if (filter.author != null) {
-                        TextButton(onClick = { filter = filter.copy(author = null) }) { Text("退出作者", color = Color(0xFFF5C451), fontSize = 11.sp) }
+                        TextButton(onClick = { onFilterChange(filter.copy(author = null)) }) { Text("退出作者", color = Color(0xFFF5C451), fontSize = 11.sp) }
                     }
                     Spacer(Modifier.weight(1f))
                 }
@@ -686,7 +689,7 @@ fun PlaybackTab(
                             repo,
                             embedded = true,
                             showHeader = false,
-                            onAuthor = { author -> authorPage = author; filter = filter.copy(author = author) },
+                            onAuthor = { author -> authorPage = author; onFilterChange(filter.copy(author = author)) },
                             onDetail = { detail = it },
                             onPageChange = { prefs.saveLastId(it) },
                         ) { }
@@ -706,31 +709,31 @@ fun PlaybackTab(
                     Text("筛选只影响播放列表，不会删除媒体", color = Color(0xFF8C94A3), fontSize = 11.sp)
                     Spacer(Modifier.height(16.dp))
                     FilterSection("媒体类型", listOf("ALL" to "全部", "P" to "图片", "V" to "视频", "A" to "音频"), filter.category) {
-                        filter = filter.copy(category = it)
+                        onFilterChange(filter.copy(category = it))
                     }
                     FilterSection("性别", listOf("ALL" to "全部", "B" to "B", "G" to "G"), filter.gender) {
-                        filter = filter.copy(gender = it)
+                        onFilterChange(filter.copy(gender = it))
                     }
                     FilterSection("风格", listOf("ALL" to "全部", "R" to "R", "C" to "C"), filter.style) {
-                        filter = filter.copy(style = it)
+                        onFilterChange(filter.copy(style = it))
                     }
                     FilterSection("排序", listOf("time" to "时间", "size" to "大小", "duration" to "时长"), filter.order) {
-                        filter = filter.copy(order = it)
+                        onFilterChange(filter.copy(order = it))
                     }
                     FilterSection("播放模式", listOf("default" to "默认", "favorites" to "收藏", "uncategorized" to "未分类", "random" to "随机"), filter.mode) {
-                        filter = filter.copy(mode = it)
+                        onFilterChange(filter.copy(mode = it))
                     }
                     if (filter.author != null) {
                         Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("作者：" + filter.author, color = Color(0xFFB9C1CD), fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { filter = filter.copy(author = null) }) { Text("清除作者", fontSize = 11.sp) }
+                            TextButton(onClick = { onFilterChange(filter.copy(author = null)) }) { Text("清除作者", fontSize = 11.sp) }
                         }
                     }
                     Spacer(Modifier.height(18.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
-                            onClick = { filter = PlayFilter() },
+                            onClick = { onFilterChange(PlayFilter()) },
                             modifier = Modifier.weight(1f).height(48.dp),
                         ) { Text("重置全部", fontSize = 13.sp) }
                         Button(
