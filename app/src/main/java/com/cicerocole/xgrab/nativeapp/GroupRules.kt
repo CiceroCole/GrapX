@@ -115,7 +115,12 @@ class GroupRuleStore {
             "folder" -> folder
             "suffix" -> {
                 if (rule.pattern.isBlank()) null
-                else runCatching { folder + "/" + stem.replace(Regex(rule.pattern, RegexOption.IGNORE_CASE), "") }.getOrNull()
+                else runCatching {
+                    val regex = Regex(rule.pattern, RegexOption.IGNORE_CASE)
+                    if (!regex.containsMatchIn(stem)) return null
+                    val base = regex.replace(stem, "")
+                    if (base == stem) null else folder + "/" + base
+                }.getOrNull()
             }
             "regex" -> {
                 val match = runCatching { Regex(rule.pattern).find(stem) }.getOrNull() ?: return null
