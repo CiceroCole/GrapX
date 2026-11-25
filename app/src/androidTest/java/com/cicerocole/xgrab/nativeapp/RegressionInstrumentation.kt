@@ -287,6 +287,94 @@ class RegressionInstrumentation : Instrumentation() {
 
 
             }
+            test("Manual move through scanner preserves hash-owned metadata and gallery") {
+                val box = File(root,"manual-move").apply { mkdirs() }
+                val moveCtx = object : ContextWrapper(ctx) {
+                    override fun getFilesDir(): File = box
+                    override fun getDatabasePath(name: String): File = File(box,name)
+                }
+                val config = File(box,"folders.json")
+                val moveRepo = NativeRepository(moveCtx,rules,posts,config)
+                val old = File(moveRepo.storageRoot(),".auto_include/X/910031516746514490").apply { mkdirs() }
+                val pages = listOf("a.png","b.png").mapIndexed { i,n -> File(old,n).apply { writeText("manual-page-$i") } }
+                config.writeText(JSONArray().put(JSONObject().put("path",old.path).put("enabled",true).put("recursive",true)).toString())
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",true).commit()
+                moveRepo.scanAutoInclude()
+                val original = moveRepo.loadMedia().single()
+                moveRepo.updateMediaMeta(original,"G","R",true)
+                moveRepo.openDb().use { db -> db.rawQuery("SELECT id,payload FROM auto_media",null).use { c -> while(c.moveToNext()) {
+                    val obj=JSONObject(c.getString(1)).put("text","Full original post").put("author_name","Original author").put("author_id","original").put("downloaded_at",123456789L)
+                    db.execSQL("UPDATE auto_media SET payload=? WHERE id=?",arrayOf(obj.toString(),c.getLong(0)))
+                } } }
+                val target = moveRepo.localMediaDir().apply { mkdirs() }
+                pages.forEach { check(it.renameTo(File(target,it.name))) }
+                moveRepo.scanAutoInclude()
+                val after = moveRepo.loadMedia().single()
+                check(after.id==original.id && after.gallery.size==2 && after.favorite && after.gender=="G" && after.style=="R" && after.text=="Full original post")
+                moveRepo.openDb().use { db -> db.rawQuery("SELECT payload FROM auto_media",null).use { c -> while(c.moveToNext()) {
+                    val obj=JSONObject(c.getString(0));check(obj.getString("author_id")=="original" && obj.getLong("downloaded_at")==123456789L)
+                } } }
+                moveRepo.scanAutoInclude();check(moveRepo.loadMedia().single().gallery.size==2)
+            }
+            test("Flatten managed media, collision, external folder and interrupted journal") {
+                val box = File(root,"flatten").apply { mkdirs() }
+                val moveCtx = object : ContextWrapper(ctx) {
+                    override fun getFilesDir(): File = box
+                    override fun getDatabasePath(name: String): File = File(box,name)
+                }
+                val config = File(box,"folders.json")
+                val moveRepo = NativeRepository(moveCtx,rules,posts,config)
+                val legacy = File(moveRepo.storageRoot(),".auto_include/X/910031516746514491").apply { mkdirs() }
+                val legacy2 = File(moveRepo.storageRoot(),".auto_include/X/910031516746514492").apply { mkdirs() }
+                val nested = File(moveRepo.localMediaDir(),"V/G/R").apply { mkdirs() }
+                val external = File(box,"external/EhViewer").apply { mkdirs() }
+                File(legacy,"1.png").writeText("first image")
+                File(legacy,"2.png").writeText("second image")
+                File(legacy2,"1.png").writeText("other gallery")
+                val video=File(nested,"same.mp4").apply { writeText("nested video") }
+                val existing=File(moveRepo.localMediaDir(),"same.mp4").apply { writeText("root video") }
+                val ext=File(external,"external.mp4").apply { writeText("external video") }
+                config.writeText(JSONArray().put(JSONObject().put("path",File(legacy.parentFile!!.parentFile!!.parentFile,".auto_include").path).put("enabled",true).put("recursive",true))
+                    .put(JSONObject().put("path",external.path).put("enabled",true).put("recursive",true)).toString())
+                moveRepo.scanAutoInclude()
+                val gallery=moveRepo.loadMedia().single { it.gallery.size==2 }
+                moveRepo.updateMediaMeta(gallery,"G","C",true)
+                val hashes=moveRepo.openDb().use { db -> buildSet { db.rawQuery("SELECT sha256 FROM media_content",null).use { c -> while(c.moveToNext()) add(c.getString(0)) } } }
+                check(moveRepo.consolidateManagedMedia()==4)
+                check(!video.exists() && existing.readText()=="root video" && ext.isFile)
+                val after=moveRepo.loadMedia()
+                val flattened=after.single { it.gallery.size==2 }
+                check(flattened.favorite && flattened.gender=="G" && flattened.style=="C" && flattened.gallery.map { File(it).readText() }==listOf("first image","second image"))
+                check(after.flatMap { it.gallery.ifEmpty { listOf(it.path) } }.filter { it!=ext.path }.all { File(it).parentFile==moveRepo.localMediaDir() })
+                moveRepo.scanAutoInclude()
+                check(moveRepo.consolidateManagedMedia()==0)
+                moveRepo.openDb().use { db ->
+                    val current=buildSet { db.rawQuery("SELECT sha256 FROM media_content",null).use { c -> while(c.moveToNext()) add(c.getString(0)) } }
+                    check(current==hashes)
+                    check(db.rawQuery("SELECT COUNT(*) FROM media_relocation",null).use { it.moveToFirst();it.getInt(0) }==0)
+                    check(db.rawQuery("PRAGMA integrity_check",null).use { it.moveToFirst();it.getString(0) }=="ok")
+                }
+                check(box.listFiles()!!.any { it.name.contains("before-flatten") })
+                // Simulate a process exit after rename, before the DB transaction.
+                val interrupted=File(moveRepo.localMediaDir(),"old/interrupted.mp4").apply { parentFile!!.mkdirs();writeText("resume fixture") }
+                moveRepo.scanAutoInclude()
+                val entry=moveRepo.loadMedia().single { it.path==interrupted.path }
+                moveRepo.updateMediaMeta(entry,"B","R",true)
+                val hash=contentSha256(interrupted)
+                val dest=File(moveRepo.localMediaDir(),interrupted.name)
+                moveRepo.openDb().use { it.execSQL("INSERT INTO media_relocation VALUES(?,?,?)",arrayOf(interrupted.path,dest.path,hash)) }
+                check(interrupted.renameTo(dest))
+                moveRepo.scanAutoInclude()
+                val resumed=moveRepo.loadMedia().single { it.path==dest.path }
+                check(resumed.id==entry.id && resumed.favorite && resumed.gender=="B" && resumed.style=="R")
+                // If the target is corrupt, recovery stops without deleting the source.
+                val source=File(nested,"blocked.mp4").apply { writeText("safe source") }
+                val badTarget=File(moveRepo.localMediaDir(),"blocked.mp4").apply { writeText("wrong bytes") }
+                moveRepo.openDb().use { it.execSQL("INSERT INTO media_relocation VALUES(?,?,?)",arrayOf(source.path,badTarget.path,contentSha256(source))) }
+                check(runCatching { moveRepo.scanAutoInclude() }.isFailure && source.readText()=="safe source")
+                moveRepo.openDb().use { it.delete("media_relocation","source=?",arrayOf(source.path)) }
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }

@@ -169,6 +169,21 @@ class NativeRepository(
         if(path.startsWith(dir.absolutePath + "/")) null else File(dir, File(path).name)
     }
 
+    fun consolidateManagedMedia(): Int = synchronized(scanLock) {
+        val relocator = ManagedMediaRelocator(this)
+        val resumed = relocator.resume()
+        scanAutoInclude()
+        // X is our legacy download directory, even if its import switch is off.
+        val legacy = File(storageRoot(), ".auto_include/X")
+        if (legacy.isDirectory && readFolders().none { legacy.absolutePath.startsWith(it.path.absolutePath + "/") || it.path == legacy }) {
+            scanConfiguredFolders(listOf(FolderSpec(legacy, true, "suffix", "_p\\d+$")))
+        }
+        normalizeContentIfEnabled()
+        resumed + relocator.consolidate()
+    }
+
+    internal fun mediaGalleryMatcher(): GalleryMatcher = GalleryMatcher(groupStore.load())
+
     fun setStorageMode(mode: String): File {
         require(mode in listOf("shared", "private"))
         val current = dbFile()
@@ -224,7 +239,9 @@ class NativeRepository(
             grouped.getOrPut(key ?: "file|" + item.path) { ArrayList() }.add(item)
         }
         return grouped.values.map { group ->
-            val paths = sortedGallery(group.flatMap { it.gallery.ifEmpty { listOf(it.path) } })
+            val pageOrder = group.filter { it.collectionOrder != null }.associate { it.path to it.collectionOrder!! }
+            val paths = group.flatMap { it.gallery.ifEmpty { listOf(it.path) } }.distinct()
+                .sortedWith(compareBy<String> { pageOrder[it] ?: galleryPageNumber(it) }.thenBy { it })
             val first = group.firstOrNull { it.path == paths.first() } ?: group.first()
             if (first.category != "P" || paths.size <= 1) first
             else first.copy(gallery = paths, favorite = group.any { it.favorite })
@@ -285,6 +302,7 @@ class NativeRepository(
     }
 
     fun scanAutoInclude(): Int = synchronized(scanLock) {
+        ManagedMediaRelocator(this).resume()
         // .media is owned by the app: discover orphan files as well as configured imports.
         val localAdded = scanLocalMedia()
         val count = scanConfiguredFolders()
@@ -371,8 +389,7 @@ class NativeRepository(
         return added
     }
 
-    private fun scanConfiguredFolders(): Int {
-        val folders = readFolders()
+    private fun scanConfiguredFolders(folders: List<FolderSpec> = readFolders()): Int {
         if (folders.isEmpty()) return 0
         val allRoots = folders.map { it.path.absolutePath }
         val unreadableRoots = HashSet<String>()
@@ -466,15 +483,22 @@ class NativeRepository(
                 check(db.insertWithOnConflict("auto_media", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "扫描入库失败" }
                 scanned.add(path)
             }
-            // Only remove old scan rows from enabled roots. Direct downloads,
-            // disabled folders and imports remain authoritative outside them.
+            // Retain stale rows as pending so moved files can recover their
+            // metadata by hash. Hidden missing files are not shown in the library.
             db.rawQuery("SELECT id,path FROM auto_media", null).use { c ->
                 val stale = ArrayList<Long>()
                 while (c.moveToNext()) {
                     val path = c.getString(1)
                     if (allRoots.any { path.startsWith(it + "/") } && unreadableRoots.none { path.startsWith(it + "/") } && path !in scanned) stale.add(c.getLong(0))
                 }
-                for (id in stale) db.delete("auto_media", "id=?", arrayOf(id.toString()))
+                // A missing path may have been moved into .media. Keep its
+                // metadata until SHA-256 reconciliation can reconnect it.
+                for (id in stale) db.rawQuery("SELECT payload FROM auto_media WHERE id=?", arrayOf(id.toString())).use { c ->
+                    if (c.moveToFirst()) {
+                        val obj = JSONObject(c.getString(0)).put("metadata_status", "pending")
+                        db.execSQL("UPDATE auto_media SET payload=? WHERE id=?", arrayOf<Any>(obj.toString(), id))
+                    }
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -680,6 +704,7 @@ class NativeRepository(
             postUrl = o.optText("post_url"),
             createdAt = parseCreatedAt(o, path),
             collectionKey = o.optText("collection_key"),
+            collectionOrder = if (o.isNull("collection_order")) null else o.optInt("collection_order"),
             metadataPending = o.optString("metadata_status") == "pending",
         )
     }.getOrNull()

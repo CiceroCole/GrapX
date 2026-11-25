@@ -82,6 +82,7 @@ data class NativeMedia(
     val postUrl: String? = null,
     val createdAt: Long = 0L,
     val collectionKey: String? = null,
+    val collectionOrder: Int? = null,
     val metadataPending: Boolean = false,
 ) {
     val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v", "ts")
@@ -1420,7 +1421,7 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
         Text("设置", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
-        SettingsCard("存储位置", "数据库位置与本地媒体目录；自动导入目录可单独迁移。") {
+        SettingsCard("存储位置", "媒体统一存放在 .media/；B/G、R/C 和 V/P/A 由数据库管理。") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModeButton("App 私有", repo.storageMode() != "shared", modifier = Modifier.weight(1f)) {
                     runCatching { repo.setStorageMode("private") }
@@ -1443,6 +1444,19 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                 storageStats?.let { "自动导入 " + it.first + " 文件 · 本地媒体 " + it.second + " 文件" } ?: "正在统计文件数量…",
                 color = Color(0xFF6E7684), fontSize = 10.sp,
             )
+            Spacer(Modifier.height(10.dp))
+            Text("整合将移动旧 .auto_include/X 和 .media 子目录中的媒体，保留收藏、分类与图集；其他导入目录保持原位。", color = Color(0xFF9AA3B2), fontSize = 11.sp)
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        message = "正在整合媒体，请等待完成…"
+                        runCatching { withContext(Dispatchers.IO) { repo.consolidateManagedMedia() } }
+                            .onSuccess { message = "已整合 " + it + " 个文件到 .media/"; statsVersion++; onChanged() }
+                            .onFailure { message = "整合未完成：" + it.message + "；重新点击可继续" }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) { Text("整合媒体到 .media") }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(

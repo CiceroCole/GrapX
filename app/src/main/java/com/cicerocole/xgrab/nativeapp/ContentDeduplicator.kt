@@ -68,16 +68,21 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
         for ((hash,members) in grouped) {
             val sorted = members.sortedWith(compareByDescending<Page> { File(it.path).isFile }.thenByDescending { it.path==oldKeepers[hash] }
                 .thenByDescending { it.row.payload.optBoolean("favorite") }.thenBy { it.path }.thenBy { it.row.table }.thenBy { it.row.id })
-            val keep = sorted.first()
+            val fileKeep = sorted.first()
+            // A moved file is discovered as a new row. Its historical hash
+            // record owns the metadata, ID and gallery membership.
+            val historical = sorted.firstOrNull { it.row.payload.optString("sha256") == hash && it.path == oldKeepers[hash] }
+                ?: sorted.firstOrNull { it.row.payload.optString("sha256") == hash }
+            val keep = if (historical != null) fileKeep.copy(row = historical.row) else fileKeep
             // Cache accelerates ordinary scans. Destructive dedup always reads
             // full bytes again, including the keeper, even when timestamps match.
             if(members.map { it.path }.distinct().size > 1) {
                 for(page in members.distinctBy { it.path }.filter { File(it.path).isFile }) check(contentSha256(File(page.path))==hash) { "媒体哈希已变化，请重新扫描" }
             }
             val obj = JSONObject(keep.row.payload.toString())
-            for(page in sorted) {
+            for(page in listOfNotNull(historical) + sorted) {
                 val other = page.row.payload
-                for(key in listOf("post_id","post_url","author_name","author_id","text","gender","style","duration","created_at","downloaded_at")) {
+                for(key in listOf("post_id","post_url","author_name","author_id","text","gender","style","duration","created_at","downloaded_at","collection_key","collection_order")) {
                     if(obj.isNull(key) || obj.optString(key).isBlank()) if(!other.isNull(key) && other.optString(key).isNotBlank()) obj.put(key,other.get(key))
                 }
             }
@@ -93,6 +98,7 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
             }
             val parentPaths = paths(keep.row.payload)
             if(parentPaths.size > 1) obj.put("collection_key",keep.row.payload.optString("collection_key").ifBlank { keep.row.table+"|"+keep.row.id })
+            if(parentPaths.size > 1) obj.put("collection_order", galleryPageNumber(keep.path))
             obj.put("id",id).put("path",keep.path).put("uri",Uri.fromFile(file).toString())
                 .put("filename",file.name).put("ext",mediaExt(keep.path)).put("category",mediaKind(mediaExt(keep.path)))
                 .put("sha256",hash).put("gallery",JSONArray()).put("size",file.length())
