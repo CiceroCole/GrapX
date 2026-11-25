@@ -87,6 +87,8 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
                 }
             }
             obj.put("favorite",members.any { it.row.payload.optBoolean("favorite") })
+            obj.put("source_kind", fileKeep.row.payload.optString("source_kind", "legacy_unknown"))
+            if (members.any { it.row.payload.optString("metadata_origin") == "capture" }) obj.put("metadata_origin", "capture")
             val file = File(keep.path)
             var id = keep.row.id
             val key = keep.row.table to id
@@ -140,7 +142,7 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
             }
             for((hash,members) in grouped) {
                 val keeper = keepers.getValue(hash)
-                for(path in members.map { it.path }.distinct().filter { it!=keeper }) {
+                for(path in members.filter { it.row.payload.optString("source_kind") != "external_import" }.map { it.path }.distinct().filter { it!=keeper }) {
                     db.execSQL("INSERT OR REPLACE INTO duplicate_cleanup VALUES(?,?,?)",arrayOf(path,hash,keeper))
                 }
             }
@@ -151,6 +153,10 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
         db.rawQuery("SELECT path,sha256,keeper FROM duplicate_cleanup",null).use { c -> while(c.moveToNext()) pending.add(Triple(c.getString(0),c.getString(1),c.getString(2))) }
         val referenced = output.flatMap { paths(it.second) }.toSet()
         for((path,hash,keeper) in pending) {
+            if (rows.any { row -> row.payload.optString("source_kind") == "external_import" && path in paths(row.payload) }) {
+                db.delete("duplicate_cleanup", "path=?", arrayOf(path))
+                continue
+            }
             val duplicate = File(path); val canonical = File(keeper)
             if(path in referenced) continue
             if(!duplicate.exists()) { db.delete("duplicate_cleanup","path=?",arrayOf(path)); continue }

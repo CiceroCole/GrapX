@@ -83,6 +83,7 @@ data class NativeMedia(
     val createdAt: Long = 0L,
     val collectionKey: String? = null,
     val collectionOrder: Int? = null,
+    val sourceKind: String = "legacy_unknown",
     val metadataPending: Boolean = false,
 ) {
     val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v", "ts")
@@ -670,7 +671,7 @@ fun MediaGrid(
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = { Text("删除 " + selected.size + " 项？") },
-            text = { Text("会同时删除数据库记录和本地文件，无法撤销。", color = Color(0xFFB9C1CD), fontSize = 12.sp) },
+            text = { Text("下载目录中的媒体将删除记录和文件；外部媒体仅移除索引，保留原文件。", color = Color(0xFFB9C1CD), fontSize = 12.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     val ids = selectedItems.map { it.id }
@@ -1097,6 +1098,7 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
         }
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 82.dp, bottom = 32.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
+            if(item.sourceKind == "legacy_unknown") Text("来源待确认", color = Color(0xFFF5C451), fontSize = 10.sp)
             if(item.metadataPending) Text("资料待补全", color = Color(0xFFF5C451), fontSize = 10.sp)
             Text(currentLabel, color = Color.White, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.gallery.size > 1) {
@@ -1421,7 +1423,7 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
         Text("设置", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
-        SettingsCard("存储位置", "媒体统一存放在 .media/；B/G、R/C 和 V/P/A 由数据库管理。") {
+        SettingsCard("存储位置", "内部下载与外部导入分开管理；分类和收藏由数据库维护。") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModeButton("App 私有", repo.storageMode() != "shared", modifier = Modifier.weight(1f)) {
                     runCatching { repo.setStorageMode("private") }
@@ -1445,45 +1447,7 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                 color = Color(0xFF6E7684), fontSize = 10.sp,
             )
             Spacer(Modifier.height(10.dp))
-            Text("整合将移动旧 .auto_include/X 和 .media 子目录中的媒体，保留收藏、分类与图集；其他导入目录保持原位。", color = Color(0xFF9AA3B2), fontSize = 11.sp)
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        message = "正在整合媒体，请等待完成…"
-                        runCatching { withContext(Dispatchers.IO) { repo.consolidateManagedMedia() } }
-                            .onSuccess { message = "已整合 " + it + " 个文件到 .media/"; statsVersion++; onChanged() }
-                            .onFailure { message = "整合未完成：" + it.message + "；重新点击可继续" }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-            ) { Text("整合媒体到 .media") }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            message = "正在迁移本地媒体…"
-                            runCatching { withContext(Dispatchers.IO) { repo.migrateLocalMedia() } }
-                                .onSuccess { message = "已迁移 " + it + " 个本地媒体"; statsVersion++; onChanged() }
-                                .onFailure { message = "媒体迁移失败：" + it.message }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(44.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) { Text("迁移本地媒体", fontSize = 11.sp, maxLines = 1) }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            message = "正在迁移自动导入…"
-                            runCatching { withContext(Dispatchers.IO) { repo.migrateAutoInclude() } }
-                                .onSuccess { message = "已迁移 " + it + " 个自动导入文件"; statsVersion++; onChanged() }
-                                .onFailure { message = "自动导入迁移失败：" + it.message }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(44.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) { Text("迁移自动导入", fontSize = 11.sp, maxLines = 1) }
-            }
+            Text("内部下载保存在 .media/；外部媒体通过自动导入文件夹原地索引，不复制到下载目录。", color = Color(0xFF9AA3B2), fontSize = 11.sp)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -1544,7 +1508,7 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
         }
 
         Spacer(Modifier.height(12.dp))
-        SettingsCard("自动导入配置", "按目录扫描 Pixiv、EhViewer、Shaft 等媒体。") {
+        SettingsCard("自动导入文件夹", "原地索引外部媒体，按来源、文件名及目录补全信息。") {
             if (syncFolders.isEmpty()) Text("未配置目录", color = Color(0xFF8C94A3), fontSize = 12.sp)
             syncFolders.forEach { folder ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1730,13 +1694,14 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
         var groupMode by remember(folder.id) { mutableStateOf(folder.groupMode) }
         var suffix by remember(folder.id) { mutableStateOf(folder.suffixPattern) }
         var postUrl by remember(folder.id) { mutableStateOf(folder.postUrlTemplate) }
+        var sourceApp by remember(folder.id) { mutableStateOf(folder.sourceApp) }
         AlertDialog(
             onDismissRequest = { editingFolder = null },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank() && path.isNotBlank(), onClick = {
                     val target = File(path.trim())
                     if (!target.isDirectory) target.mkdirs()
-                    syncFolders = syncStore.update(folder.copy(name = name.trim(), path = path.trim(), rule = rule, groupMode = groupMode, suffixPattern = suffix, postUrlTemplate = postUrl))
+                    syncFolders = syncStore.update(folder.copy(name = name.trim(), path = path.trim(), rule = rule, groupMode = groupMode, suffixPattern = suffix, postUrlTemplate = postUrl, sourceApp = sourceApp))
                     editingFolder = null
                 }) { Text("保存") }
             },
@@ -1746,7 +1711,22 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("目录绝对路径") }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("/storage/emulated/0/Download/...") })
-                    Text("作品集分组请在下方“作品集分组规则”中配置。", color = Color(0xFF7F8794), fontSize = 10.sp)
+                    Text("来源应用", color = Color(0xFF9AA3B2), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("auto" to "自动", "x" to "X", "shaft" to "Shaft", "ehviewer" to "EhViewer").forEach { (value, label) ->
+                            TextButton(onClick = { sourceApp = value }) { Text(label, color = if (sourceApp == value) Color.White else Color.Gray, fontSize = 11.sp) }
+                        }
+                    }
+                    Text("分组方式", color = Color(0xFF9AA3B2), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("file" to "单文件", "suffix" to "多P", "folder" to "文件夹", "rules" to "已有规则").forEach { (value, label) ->
+                            TextButton(onClick = { groupMode = value }) { Text(label, color = if (groupMode == value) Color.White else Color.Gray, fontSize = 11.sp) }
+                        }
+                    }
+                    if (groupMode == "suffix") OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("多P后缀正则") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = rule, onValueChange = { rule = it }, label = { Text("文件名解析正则") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = postUrl, onValueChange = { postUrl = it }, label = { Text("原帖链接模板") }, modifier = Modifier.fillMaxWidth())
+                    Text("正则可捕获 author_name、author_id、post_id、title；链接模板支持 {post_id} 或 {pid}。仅扫描原目录，媒体不复制到 .media。", color = Color(0xFF7F8794), fontSize = 10.sp)
                 }
             },
         )

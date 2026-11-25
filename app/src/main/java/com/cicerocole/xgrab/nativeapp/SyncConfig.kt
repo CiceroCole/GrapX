@@ -15,6 +15,7 @@ data class SyncConfig(
     val groupMode: String,
     val suffixPattern: String,
     val postUrlTemplate: String,
+    val sourceApp: String = "auto",
 )
 
 class SyncConfigStore {
@@ -40,6 +41,7 @@ class SyncConfigStore {
                             },
                             suffixPattern = o.optString("suffixPattern").ifBlank { "_p\\d+$" },
                             postUrlTemplate = o.optString("postUrlTemplate"),
+                            sourceApp = o.optString("sourceApp", "auto"),
                         )
                     )
                 }
@@ -68,6 +70,7 @@ class SyncConfigStore {
                 put("groupMode", item.groupMode)
                 put("suffixPattern", item.suffixPattern)
                 put("postUrlTemplate", item.postUrlTemplate)
+                put("sourceApp", item.sourceApp)
                 put("createdAt", "2026-01-01T00:00:00.000Z")
             })
         }

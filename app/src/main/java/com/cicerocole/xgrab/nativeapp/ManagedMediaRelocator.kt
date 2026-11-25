@@ -9,27 +9,25 @@ import java.io.FileOutputStream
 internal class ManagedMediaRelocator(private val repo: NativeRepository) {
     private data class Move(val source: String, val target: String, val hash: String)
 
-    fun consolidate(): Int {
+    fun relocateConfirmedDownloads(confirmedPosts: Set<String>): Int {
         val media = repo.localMediaDir().apply { mkdirs() }.absoluteFile
-        val mediaCanonical = media.canonicalFile
         val legacy = File(repo.storageRoot(), ".auto_include/X").canonicalFile
         val candidates = LinkedHashSet<String>()
         repo.openDb().use { db ->
             for (table in listOf("local_media", "auto_media")) {
                 db.rawQuery("SELECT payload FROM $table", null).use { c -> while (c.moveToNext()) {
                     val obj = JSONObject(c.getString(0))
-                    val gallery = obj.optJSONArray("gallery")
+                    val post = obj.optString("post_id")
+                    if (post !in confirmedPosts) continue
                     val paths = buildList {
                         add(obj.getString("path"))
+                        val gallery = obj.optJSONArray("gallery")
                         if (gallery != null) for (i in 0 until gallery.length()) add(gallery.getString(i))
                     }
                     for (path in paths) {
                         val file = File(path)
-                        // External import folders remain in place; compare canonical roots
-                        // because Android exposes both /data/data and /data/user/0 aliases.
-                        if (!file.isFile) continue
-                        val canonical = file.canonicalFile
-                        if ((canonical.path.startsWith(mediaCanonical.path + "/") && canonical.parentFile != mediaCanonical) || canonical.path.startsWith(legacy.path + "/")) candidates.add(path)
+                        val info = analyzeMediaName(path)
+                        if (file.isFile && file.canonicalPath.startsWith(legacy.path + "/") && file.parentFile?.name == post && info.postId == post) candidates.add(path)
                     }
                 } }
             }
@@ -139,6 +137,7 @@ internal class ManagedMediaRelocator(private val repo: NativeRepository) {
                         bySource[oldPath]?.let { move ->
                             val target = File(move.target)
                             obj.put("path", move.target).put("uri", Uri.fromFile(target).toString()).put("filename", target.name)
+                                .put("source_kind", "download").put("origin", "download").put("metadata_origin", "capture")
                             if (!obj.has("original_path")) obj.put("original_path", move.source)
                         }
                         if (gallery != null) for (i in 0 until gallery.length()) bySource[gallery.optString(i)]?.let { gallery.put(i, it.target) }

@@ -88,7 +88,7 @@ object BackupZip {
                 db.rawQuery("SELECT id FROM $table", null).use { c -> while(c.moveToNext()) existing.add("$table|${c.getLong(0)}") }
             } }
             if (legacy && legacyDb.isFile) DatabaseBackup.import(context, Uri.fromFile(legacyDb))
-            val restoreRoot = File(repo.storageRoot(), ".media/restored").apply { mkdirs() }
+            val restoreRoot = File(repo.storageRoot(), ".auto_include/restored").apply { mkdirs() }
             var restored = 0
             repo.openDb().use { db ->
                 db.beginTransaction()
@@ -112,7 +112,9 @@ object BackupZip {
                                 val source = safeFile(temp, p.getString("file"))
                                 check(source.isFile) { "备份媒体缺失" }
                                 // Each restore gets its own directory, so an existing file is never overwritten.
-                                val dest = File(restoreRoot, "${temp.name}/$table/$id/$page/${File(p.optString("filename", source.name)).name}")
+                                val mediaRoot = if (payload.optString("source_kind") == "download") repo.localMediaDir() else restoreRoot
+                                val dest = if (mediaRoot == restoreRoot) File(restoreRoot, "${temp.name}/$table/$id/$page/${File(p.optString("filename", source.name)).name}")
+                                    else File(mediaRoot, "${temp.name}_${id}_${page}_${File(p.optString("filename", source.name)).name}")
                                 dest.parentFile?.mkdirs()
                                 source.copyTo(dest, overwrite = false)
                                 paths.add(dest.absolutePath)

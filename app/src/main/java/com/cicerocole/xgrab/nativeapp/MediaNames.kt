@@ -19,7 +19,7 @@ private val pixivTitleId = Regex("""^(.+)_(\d{6,10})$""")
 private val pixivPlainId = Regex("""^(\d{6,10})$""")
 private val ehFolder = Regex("""^(\d{6,10})-(.+)$""")
 
-fun analyzeMediaName(path: String): MediaNameInfo {
+fun analyzeMediaName(path: String, sourceApp: String = "auto"): MediaNameInfo {
     val file = File(path)
     val stem = file.nameWithoutExtension
     val parts = path.replace('\\', '/').split('/')
@@ -30,7 +30,7 @@ fun analyzeMediaName(path: String): MediaNameInfo {
             m.groupValues[1].trim().takeIf { it.isNotEmpty() }, m.groupValues[2], gender = gender, style = style)
     }
     val folder = file.parentFile?.name.orEmpty()
-    if ("EhViewer" in parts) ehFolder.matchEntire(folder)?.let { m ->
+    if ("EhViewer" in parts || sourceApp == "ehviewer") ehFolder.matchEntire(folder)?.let { m ->
         val id = m.groupValues[1]
         // EhViewer's download metadata stores gid and gallery token on lines 3/4.
         // A gid alone is not a usable gallery URL; never invent the missing token.
@@ -41,7 +41,7 @@ fun analyzeMediaName(path: String): MediaNameInfo {
         return MediaNameInfo(id, token?.let { "https://e-hentai.org/g/$id/$it/" },
             Regex("^\\[([^]]+)\\]").find(title)?.groupValues?.get(1), title = title, gender = gender, style = style)
     }
-    val isPixivContext = mediaKind(mediaExt(path)) == "P" && parts.any { it in listOf(".media", "ShaftImages", "pixiv", "Pixiv") }
+    val isPixivContext = mediaKind(mediaExt(path)) == "P" && (sourceApp in listOf("shaft", "pixiv") || parts.any { it in listOf(".media", "ShaftImages", "pixiv", "Pixiv") })
     if (isPixivContext) {
         val page = pixivPage.matchEntire(stem)
         val suffix = pixivTitleId.matchEntire(stem)
