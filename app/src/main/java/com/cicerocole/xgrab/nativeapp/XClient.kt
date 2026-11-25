@@ -97,8 +97,7 @@ class XClient(private val context: Context, private val cookies: CookieStore) {
     }
 
     fun download(post: XPost, onProgress: (Int, Int) -> Unit = { _, _ -> }): List<File> {
-        val base = NativeRepository(context).storageRoot()
-        val root = File(base, ".auto_include/X/" + post.id)
+        val root = downloadDirectory(context, post.id)
         check(root.isDirectory || root.mkdirs()) { "无法创建下载目录，请检查存储权限或空间" }
         val out = ArrayList<File>()
         post.media.forEachIndexed { index, m ->
@@ -137,3 +136,6 @@ internal fun saveMediaDownload(input: java.io.InputStream, destination: File, ex
         check(temporary.renameTo(destination)) { "下载完成但保存失败，请检查存储权限或空间" }
     } finally { temporary.delete() }
 }
+
+internal fun downloadDirectory(context: Context, postId: String): File =
+    File(NativeRepository(context).localMediaDir(), "X/$postId")

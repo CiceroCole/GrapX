@@ -11,6 +11,10 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -38,6 +42,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -151,6 +156,22 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var playTarget by remember { mutableStateOf<Long?>(null) }
+    DisposableEffect(tab, activity) {
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        if (tab == 2) {
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+        }
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+        }
+    }
+    BackHandler(enabled = tab == 2) { tab = 1 }
     val repo = remember { NativeRepository(activity.applicationContext) }
     val cookies = remember { CookieStore(activity.applicationContext) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -217,8 +238,9 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
     }
     Scaffold(
         containerColor = Color(0xFF08080A),
+        contentWindowInsets = if (tab == 2) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0D0D10)) {
+            if (tab != 2) NavigationBar(containerColor = Color(0xFF0D0D10)) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("＋") }, label = { Text("采集") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("▦") }, label = { Text("媒体") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("▶") }, label = { Text("播放") })
@@ -229,8 +251,9 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> CaptureScreen(repo, cookies, initialCapture) { reloadKey++ }
-                1 -> MediaGrid(items, loading, error, repo, sharedFilter, { setSharedFilter(it) }, { reloadKey++ }) { item -> playTarget = item.id; tab = 2 }
-                2 -> PlaybackTab(items, repo, sharedFilter, { setSharedFilter(it) }, initialId = playTarget, onTargetConsumed = { playTarget = null }) { reloadKey++ }
+                1 -> MediaGrid(items, loading, error, repo, sharedFilter, { setSharedFilter(it) }, { reloadKey++ }) { item -> setSharedFilter(PlayFilter(order = sharedFilter.order)); playTarget = item.id; tab = 2 }
+                2 -> PlaybackTab(items, repo, sharedFilter, { setSharedFilter(it) }, initialId = playTarget, onTargetConsumed = { playTarget = null }, onExit = { tab = 1 },
+                    onMediaUpdated = { updated -> items = items.map { if (it.id == updated.id) updated else it } }) { reloadKey++ }
                 else -> SettingsScreen(repo, cookies, items.size) { reloadKey++ }
             }
         }
@@ -342,7 +365,7 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text("下载目录：Download/xgrab/.auto_include/X/", color = Color(0xFF6E7684), fontSize = 11.sp)
+        Text("下载目录：Download/xgrab/.media/X/", color = Color(0xFF6E7684), fontSize = 11.sp)
     }
     detailJob?.let { job ->
         AlertDialog(
@@ -731,6 +754,8 @@ fun PlaybackTab(
     onFilterChange: (PlayFilter) -> Unit,
     initialId: Long? = null,
     onTargetConsumed: () -> Unit = {},
+    onExit: () -> Unit = {},
+    onMediaUpdated: (NativeMedia) -> Unit = {},
     onChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -738,17 +763,16 @@ fun PlaybackTab(
     var showFilter by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<NativeMedia?>(null) }
     var authorPage by remember { mutableStateOf<String?>(null) }
-    var startId by remember { mutableStateOf<Long?>(null) }
-    var targetId by remember { mutableStateOf<Long?>(initialId) }
+    var startId by remember(filter) { mutableStateOf<Long?>(null) }
+    var targetId by remember(filter) { mutableStateOf<Long?>(initialId) }
     LaunchedEffect(initialId) {
         if (initialId != null) {
             targetId = initialId
-            onFilterChange(PlayFilter(order = filter.order))
             onTargetConsumed()
         }
     }
     val filtered = remember(items, filter) { filteredForPlayback(items, filter) }
-    val initial = filtered.indexOfFirst { it.id == (startId ?: targetId ?: prefs.lastId()) }.coerceAtLeast(0)
+    val initial = filtered.indexOfFirst { it.id == (startId ?: targetId) }.coerceAtLeast(0)
     if (authorPage != null) {
         AuthorPage(authorPage!!, items, onBack = { authorPage = null }) { item ->
             onFilterChange(filter.copy(author = item.author))
@@ -765,9 +789,9 @@ fun PlaybackTab(
                 Button(onClick = { onFilterChange(PlayFilter()) }) { Text("重置筛选") }
             }
         } else {
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("播放", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp).then(Modifier.zIndex(1f)), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onExit) { Text("‹ 返回", color = Color.White) }
                     if (filter.mode == "uncategorized") Text("未分类", color = Color(0xFFF5C451), fontSize = 11.sp, modifier = Modifier.padding(start = 10.dp))
                     Spacer(Modifier.width(12.dp))
                     TextButton(onClick = { showFilter = true }) { Text("☰ 筛选", color = Color.White, fontSize = 12.sp) }
@@ -776,8 +800,8 @@ fun PlaybackTab(
                     }
                     Spacer(Modifier.weight(1f))
                 }
-                Box(Modifier.weight(1f)) {
-                    key(filtered) {
+                Box(Modifier.fillMaxSize()) {
+                    key(filter) {
                         PlayerScreen(
                             filtered,
                             initial,
@@ -787,6 +811,8 @@ fun PlaybackTab(
                             onAuthor = { author -> authorPage = author; onFilterChange(filter.copy(author = author)) },
                             onDetail = { detail = it },
                             onPageChange = { prefs.saveLastId(it) },
+                            onMediaUpdated = onMediaUpdated,
+                            playbackEnabled = detail == null && !showFilter,
                         ) { }
                     }
                 }
@@ -922,6 +948,8 @@ fun PlayerScreen(
     onDetail: ((NativeMedia) -> Unit)? = null,
     onPageChange: (Long) -> Unit = {},
     showHeader: Boolean = true,
+    playbackEnabled: Boolean = true,
+    onMediaUpdated: (NativeMedia) -> Unit = {},
     onClose: () -> Unit,
 ) {
     if (items.isEmpty()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有媒体") }; return }
@@ -954,17 +982,24 @@ fun PlayerScreen(
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VerticalPager(state = pager, beyondViewportPageCount = 0, modifier = Modifier.fillMaxSize()) { page ->
-            val original = items[page]
+            val original = items.getOrNull(page) ?: return@VerticalPager
             val item = overrides[original.id] ?: original
             fun save(gender: String?, style: String?, favorite: Boolean?) {
                 scope.launch {
-                    val updated = withContext(Dispatchers.IO) { repo.updateMeta(item.id, gender, style, favorite) }
-                    if (updated != null) overrides = overrides + (item.id to updated)
+                    try {
+                        val updated = withContext(Dispatchers.IO) { repo.updateMediaMeta(item, gender, style, favorite) }
+                        overrides = overrides + (item.id to updated)
+                        onMediaUpdated(updated)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                    } catch (e: Exception) {
+                        NativeDiag.failure(context, "media.classify.failed", e)
+                        android.widget.Toast.makeText(context, "分类保存失败：" + e.message, android.widget.Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             MediaPage(
                 item = item,
-                active = pager.settledPage == page && localDetail == null,
+                active = playbackEnabled && pager.settledPage == page && localDetail == null,
                 onFavorite = { save(null, null, !item.favorite) },
                 onGender = { save(if (item.gender == "B") "G" else "B", null, null) },
                 onStyle = { save(null, if (item.style == "R") "C" else "R", null) },
@@ -1047,7 +1082,7 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
             TextButton(onClick = onStyle, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text(item.style ?: "R/C", color = Color.White, fontSize = 21.sp) }
             TextButton(onClick = onShare, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text("↗", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold) }
         }
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xAA000000)).padding(16.dp).clickable(onClick = onDetail)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
             Text(currentLabel, color = Color(0xFFB9C1CD), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.gallery.size > 1) {
@@ -1193,7 +1228,7 @@ fun VideoView(item: NativeMedia, active: Boolean = true) {
     }
     PlaybackLifecycle(player)
     LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
-    AndroidView(factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true; controllerShowTimeoutMs = 3000 } }, modifier = Modifier.fillMaxSize().padding(bottom = 120.dp))
+    AndroidView(factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true; controllerShowTimeoutMs = 3000 } }, modifier = Modifier.fillMaxSize())
 }
 
 @Composable

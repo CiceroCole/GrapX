@@ -195,6 +195,28 @@ class RegressionInstrumentation : Instrumentation() {
                 val again = repo.loadMedia().single { it.path == file.path }
                 check(again.favorite && again.gender == "G" && again.style == "R")
             }
+            test("Gallery classification survives regrouping, rescan and repository restart") {
+                val dir = File(repo.localMediaDir(), "classification").apply { mkdirs() }
+                rules.save(rules.defaults())
+                val paths = listOf("Artwork_128709550_p0.png", "Artwork_128709550_p1.png").map { File(dir,it).apply { writeText("fixture") }.path }
+                repo.openDb().use { db ->
+                    for((i,path) in paths.withIndex()) {
+                        val obj = JSONObject().put("id", -9000-i).put("path",path).put("category","P")
+                            .put("gender",if(i==0) "B" else "G").put("style", "C").put("favorite",i==1)
+                        db.execSQL("INSERT INTO local_media(id,path,payload) VALUES(?,?,?)",arrayOf<Any>(-9000-i,path,obj.toString()))
+                    }
+                }
+                val gallery = repo.loadMedia().single { it.path in paths }
+                repo.updateMediaMeta(gallery,"G","R",false)
+                repo.scanAutoInclude()
+                val restarted = NativeRepository(ctx,rules,posts,File(root,"sync.json"))
+                val loaded = restarted.loadMedia().single { it.path in paths }
+                check(loaded.gender=="G" && loaded.style=="R" && !loaded.favorite && loaded.gallery.size==2)
+                restarted.openDb().use { db -> db.rawQuery("SELECT payload FROM local_media WHERE id IN (-9000,-9001)",null).use { c -> while(c.moveToNext()) {
+                    val obj = JSONObject(c.getString(0)); check(obj.getString("gender")=="G" && obj.getString("style")=="R" && !obj.getBoolean("favorite"))
+                } } }
+                check(downloadDirectory(ctx,"910031516746514432").path == File(repo.localMediaDir(),"X/910031516746514432").path)
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }

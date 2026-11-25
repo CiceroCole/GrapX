@@ -538,24 +538,42 @@ class NativeRepository(
         }
     }
 
-    fun updateMeta(id: Long, gender: String?, style: String?, favorite: Boolean?): NativeMedia? {
-        val db = openDb()
-        try {
-            for (table in listOf("local_media", "auto_media")) {
-                db.rawQuery("SELECT payload FROM " + table + " WHERE id=?", arrayOf(id.toString())).use { c ->
-                    if (c.moveToFirst()) {
-                        val o = JSONObject(c.getString(0))
-                        if (gender != null) o.put("gender", gender)
-                        if (style != null) o.put("style", style)
-                        if (favorite != null) o.put("favorite", favorite)
-                        val values = android.content.ContentValues().apply { put("payload", o.toString()) }
-                        db.update(table, values, "id=?", arrayOf(id.toString()))
-                        return parse(o.toString())
+    fun updateMeta(id: Long, gender: String?, style: String?, favorite: Boolean?): NativeMedia? = synchronized(scanLock) {
+        val item = loadMedia(validate = false).firstOrNull { it.id == id } ?: return@synchronized null
+        updateMediaMeta(item, gender, style, favorite)
+    }
+
+    // A displayed gallery can combine many database rows. Persist the edit to
+    // every member, including overlapping gallery records, so regrouping cannot
+    // bring back another page's previous classification after a restart.
+    fun updateMediaMeta(item: NativeMedia, gender: String?, style: String?, favorite: Boolean?): NativeMedia = synchronized(scanLock) {
+        val paths = (item.gallery + item.path).toSet()
+        var changed = 0
+        openDb().use { db ->
+            db.beginTransaction()
+            try {
+                for (table in listOf("local_media", "auto_media")) {
+                    val updates = ArrayList<Pair<Long, String>>()
+                    db.rawQuery("SELECT id,payload FROM $table", null).use { c -> while (c.moveToNext()) {
+                        val obj = JSONObject(c.getString(1))
+                        val pages = obj.optJSONArray("gallery")
+                        val matches = obj.optString("path") in paths ||
+                            (pages != null && (0 until pages.length()).any { pages.optString(it) in paths })
+                        if (!matches) continue
+                        if (gender != null) obj.put("gender", gender)
+                        if (style != null) obj.put("style", style)
+                        if (favorite != null) obj.put("favorite", favorite)
+                        updates.add(c.getLong(0) to obj.toString())
+                    } }
+                    for ((id, payload) in updates) {
+                        changed += db.update(table, android.content.ContentValues().apply { put("payload", payload) }, "id=?", arrayOf(id.toString()))
                     }
                 }
-            }
-        } finally { db.close() }
-        return null
+                check(changed > 0) { "媒体记录已变化，请刷新后重试" }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        item.copy(gender = gender ?: item.gender, style = style ?: item.style, favorite = favorite ?: item.favorite)
     }
 
     fun deleteMedia(id: Long): Boolean {
