@@ -244,23 +244,17 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         containerColor = Color(0xFF08080A),
         contentWindowInsets = if (tab == 2) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
-            if (tab == 2) {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF0D0D10)).navigationBarsPadding().height(52.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    listOf("采集", "媒体", "播放", "设置").forEachIndexed { index, label ->
-                        Column(Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            Text(label, color = if(index == tab) Color.White else Color(0xFFAAAAAF),
-                                fontSize = 15.sp, fontWeight = if(index == tab) FontWeight.Bold else FontWeight.Normal)
-                            if(index == tab) Box(Modifier.padding(top = 4.dp).width(18.dp).height(2.dp).background(Color.White))
-                        }
+            // The same compact Douyin-style navigation is used on every page.
+            Row(Modifier.fillMaxWidth().background(Color(0xFF0D0D10)).navigationBarsPadding().height(52.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                listOf("采集", "媒体", "播放", "设置").forEachIndexed { index, label ->
+                    Column(Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text(label, color = if(index == tab) Color.White else Color(0xFFAAAAAF),
+                            fontSize = 15.sp, fontWeight = if(index == tab) FontWeight.Bold else FontWeight.Normal)
+                        if(index == tab) Box(Modifier.padding(top = 4.dp).width(18.dp).height(2.dp).background(Color.White))
                     }
                 }
-            } else NavigationBar(containerColor = Color(0xFF0D0D10)) {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("＋") }, label = { Text("采集") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("▦") }, label = { Text("媒体") })
-                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("▶") }, label = { Text("播放") })
-                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Text("⚙") }, label = { Text("设置") })
             }
         },
     ) { pad ->
