@@ -365,7 +365,7 @@ fun CaptureScreen(repo: NativeRepository, cookies: CookieStore, initialText: Str
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text("下载目录：Download/xgrab/.media/X/", color = Color(0xFF6E7684), fontSize = 11.sp)
+        Text("下载目录：Download/xgrab/.media/", color = Color(0xFF6E7684), fontSize = 11.sp)
     }
     detailJob?.let { job ->
         AlertDialog(
@@ -1228,7 +1228,19 @@ fun VideoView(item: NativeMedia, active: Boolean = true) {
     }
     PlaybackLifecycle(player)
     LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
-    AndroidView(factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true; controllerShowTimeoutMs = 3000 } }, modifier = Modifier.fillMaxSize())
+    AndroidView(
+        factory = { ctx -> PlayerView(ctx).apply {
+            this.player = player
+            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            useController = true
+            controllerShowTimeoutMs = 3000
+        } },
+        update = { view ->
+            view.player = player
+            view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 @Composable

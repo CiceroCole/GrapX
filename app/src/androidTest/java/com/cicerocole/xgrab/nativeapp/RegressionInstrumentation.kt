@@ -215,7 +215,7 @@ class RegressionInstrumentation : Instrumentation() {
                 restarted.openDb().use { db -> db.rawQuery("SELECT payload FROM local_media WHERE id IN (-9000,-9001)",null).use { c -> while(c.moveToNext()) {
                     val obj = JSONObject(c.getString(0)); check(obj.getString("gender")=="G" && obj.getString("style")=="R" && !obj.getBoolean("favorite"))
                 } } }
-                check(downloadDirectory(ctx,"910031516746514432").path == File(repo.localMediaDir(),"X/910031516746514432").path)
+                check(downloadDirectory(ctx).path == repo.localMediaDir().path)
             }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")

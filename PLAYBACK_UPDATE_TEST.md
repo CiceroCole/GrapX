@@ -19,3 +19,14 @@
 
 安装包：`/home/cicerocole/Drug/xgrab/GrabX-2.0.0-native.apk`
 SHA-256：`108466c3708315a75fd91ee80ed117e1257c3593864d1ce49137837b5db92885`
+
+## 2026-11-25 根目录下载与播放后铺满修正
+
+- 新下载直接写入 `.media/` 根目录，取消 X/帖子 ID 子目录。
+- 之前只确认播放器容器覆盖屏幕，未覆盖横屏视频按原比例缩小的情形；现设为 RESIZE_MODE_ZOOM，等比放大并居中裁切，播放后也铺满。
+- 模拟器 Android 36、1080×2400：640×360 动态测试视频播放后两次截图画面不同，确认解码播放持续；顶部、中部、底部采样行均覆盖有效视频像素，没有比例适配黑边。SurfaceView 范围为整个屏幕。
+- 15 项 Android Instrumentation 回归通过；根目录断言更新；assembleDebug/assembleDebugAndroidTest/assembleRelease/lintDebug 成功，APK 签名验证成功，crash buffer 为空。
+- 本轮无真机连接，无真实 X 网络下载验证。
+- 旧文件手动移动会留下旧路径索引；当前扫描能发现新路径，但不会自动转移旧记录的收藏/分类。应用“迁移本地媒体”会复制外部索引文件并更新路径，原文件仍保留，应先核对再自行清理；本轮未自动移动用户文件。
+
+最新 APK SHA-256：`72458537ece1e64f3c9f08cdd59f886ae45021bc0f3266e698e91c05c022b12d`
