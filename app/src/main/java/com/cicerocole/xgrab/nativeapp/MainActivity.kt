@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -163,7 +165,7 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         if (tab == 2) {
             WindowCompat.setDecorFitsSystemWindows(activity.window, false)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.hide(WindowInsetsCompat.Type.statusBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
             WindowCompat.setDecorFitsSystemWindows(activity.window, true)
@@ -242,7 +244,19 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         containerColor = Color(0xFF08080A),
         contentWindowInsets = if (tab == 2) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
-            if (tab != 2) NavigationBar(containerColor = Color(0xFF0D0D10)) {
+            if (tab == 2) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF0D0D10)).navigationBarsPadding().height(52.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    listOf("采集", "媒体", "播放", "设置").forEachIndexed { index, label ->
+                        Column(Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Text(label, color = if(index == tab) Color.White else Color(0xFFAAAAAF),
+                                fontSize = 15.sp, fontWeight = if(index == tab) FontWeight.Bold else FontWeight.Normal)
+                            if(index == tab) Box(Modifier.padding(top = 4.dp).width(18.dp).height(2.dp).background(Color.White))
+                        }
+                    }
+                }
+            } else NavigationBar(containerColor = Color(0xFF0D0D10)) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("＋") }, label = { Text("采集") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("▦") }, label = { Text("媒体") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("▶") }, label = { Text("播放") })
@@ -1070,12 +1084,14 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
     } else Modifier
     Box(Modifier.fillMaxSize().then(swipe), contentAlignment = Alignment.Center) {
         when {
-            item.isVideo -> if (active) VideoView(item) else Thumb(item.path, true, Modifier.fillMaxSize())
+            item.isVideo -> if (active) VideoView(item, onDoubleTap = onFavorite) else Thumb(item.path, true, Modifier.fillMaxSize())
             item.isAudio -> if (active) AudioPlayer(item) else Text("♪", color = Color.White, fontSize = 72.sp)
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
-            else -> LocalImage(item.path, Modifier.fillMaxSize())
+            else -> LocalImage(item.path, Modifier.fillMaxSize(), ContentScale.Crop)
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 150.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(210.dp)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x88000000)))))
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             TextButton(onClick = onAuthor, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) {
                 Text(item.author?.take(1) ?: "?", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
@@ -1084,10 +1100,10 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
             TextButton(onClick = onStyle, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text(item.style ?: "R/C", color = Color.White, fontSize = 21.sp) }
             TextButton(onClick = onShare, modifier = Modifier.height(44.dp), contentPadding = PaddingValues(0.dp)) { Text("↗", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold) }
         }
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp).clickable(onClick = onDetail)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 82.dp, bottom = 32.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
             if(item.metadataPending) Text("资料待补全", color = Color(0xFFF5C451), fontSize = 10.sp)
-            Text(currentLabel, color = Color(0xFFB9C1CD), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(currentLabel, color = Color.White, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.gallery.size > 1) {
                 Text((galleryIndex + 1).toString() + " / " + item.gallery.size, color = Color(0xFF7F8794), fontSize = 10.sp)
             }
@@ -1173,7 +1189,7 @@ fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
 }
 
 @Composable
-fun LocalImage(path: String, modifier: Modifier) {
+fun LocalImage(path: String, modifier: Modifier, scale: ContentScale = ContentScale.Fit) {
     val bitmap by produceState<Bitmap?>(null, path) {
         value = withContext(Dispatchers.IO) { runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1183,7 +1199,7 @@ fun LocalImage(path: String, modifier: Modifier) {
             BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull() }
     }
-    bitmap?.let { Image(it.asImageBitmap(), null, modifier, contentScale = ContentScale.Fit) }
+    bitmap?.let { Image(it.asImageBitmap(), null, modifier, contentScale = scale) }
         ?: Box(modifier, contentAlignment = Alignment.Center) { Text("无法读取图片", color = Color(0xFFFF6B6B)) }
 }
 
@@ -1208,7 +1224,7 @@ fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
             )
         },
     ) {
-        LocalImage(gallery[page.coerceIn(0, gallery.lastIndex)], Modifier.fillMaxSize())
+        LocalImage(gallery[page.coerceIn(0, gallery.lastIndex)], Modifier.fillMaxSize(), ContentScale.Crop)
         Text(
             (page + 1).toString() + " / " + gallery.size,
             color = Color.White,
@@ -1219,7 +1235,7 @@ fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun VideoView(item: NativeMedia, active: Boolean = true) {
+fun VideoView(item: NativeMedia, active: Boolean = true, onDoubleTap: () -> Unit = {}) {
     val context = LocalContext.current
     val player = remember(item.path) {
         ExoPlayer.Builder(context).build().apply {
@@ -1231,19 +1247,48 @@ fun VideoView(item: NativeMedia, active: Boolean = true) {
     }
     PlaybackLifecycle(player)
     LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
-    AndroidView(
-        factory = { ctx -> PlayerView(ctx).apply {
-            this.player = player
-            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            useController = true
-            controllerShowTimeoutMs = 3000
-        } },
-        update = { view ->
-            view.player = player
-            view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
+    var playing by remember(player) { mutableStateOf(false) }
+    var position by remember(player) { mutableLongStateOf(0L) }
+    var duration by remember(player) { mutableLongStateOf(0L) }
+    var seeking by remember(player) { mutableStateOf(false) }
+    var seekPosition by remember(player) { mutableFloatStateOf(0f) }
+    val doubleTap by rememberUpdatedState(onDoubleTap)
+    LaunchedEffect(player) {
+        while (true) {
+            playing = player.isPlaying
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply {
+                this.player = player
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                useController = false
+            } },
+            update = { view -> view.player = player; view.useController = false },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(Modifier.fillMaxSize().pointerInput(player) {
+            detectTapGestures(
+                onTap = { if(player.playWhenReady) player.pause() else player.play() },
+                onDoubleTap = { doubleTap() },
+            )
+        })
+        if(!playing) Text("▶", color = Color.White.copy(alpha = 0.7f), fontSize = 54.sp,
+            modifier = Modifier.align(Alignment.Center))
+        Slider(
+            value = if(seeking) seekPosition else if(duration > 0) position.toFloat() / duration else 0f,
+            onValueChange = { seeking = true; seekPosition = it },
+            onValueChangeFinished = { player.seekTo((duration * seekPosition).toLong()); seeking = false },
+            enabled = duration > 0L,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp).padding(horizontal = 8.dp),
+        )
+    }
 }
 
 @Composable
