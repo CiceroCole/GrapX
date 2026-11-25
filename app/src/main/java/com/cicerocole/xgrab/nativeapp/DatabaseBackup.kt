@@ -47,6 +47,8 @@ object DatabaseBackup {
                 android.util.Log.e("xgrab-backup", "import moves failed", e)
             }
             db.execSQL("DETACH DATABASE incoming")
+            db.close()
+            repo.normalizeContentIfEnabled()
             return added
         } finally {
             db.close()

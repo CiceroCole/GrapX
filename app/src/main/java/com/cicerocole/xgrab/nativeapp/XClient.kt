@@ -112,12 +112,14 @@ class XClient(private val context: Context, private val cookies: CookieStore) {
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
             conn.setRequestProperty("Referer", "https://x.com/")
             conn.setRequestProperty("Accept-Encoding", "identity")
-            try {
+            val staging = File(root, ".download-" + java.util.UUID.randomUUID() + "." + m.ext)
+            val stored = try {
                 check(conn.responseCode == 200) { "媒体下载失败 HTTP " + conn.responseCode }
                 val expected = conn.getHeaderFieldLong("Content-Length", -1)
-                conn.inputStream.use { input -> saveMediaDownload(input, file, expected) }
-            } finally { conn.disconnect() }
-            out.add(file)
+                conn.inputStream.use { input -> saveMediaDownload(input, staging, expected) }
+                NativeRepository(context).adoptDownload(staging, file)
+            } finally { conn.disconnect(); staging.delete() }
+            out.add(stored)
             onProgress(index + 1, post.media.size)
         }
         return out

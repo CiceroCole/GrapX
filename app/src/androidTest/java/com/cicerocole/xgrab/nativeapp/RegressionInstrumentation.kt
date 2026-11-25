@@ -35,7 +35,7 @@ class RegressionInstrumentation : Instrumentation() {
         }
         try {
             ctx.getSharedPreferences("xgrab.capture.queue", 0).edit().clear().commit()
-            ctx.getSharedPreferences("xgrab.storage", 0).edit().clear().putString("mode", "private").commit()
+            ctx.getSharedPreferences("xgrab.storage", 0).edit().clear().putString("mode", "private").putBoolean("content_dedup",false).commit()
             test("URL suffix and encoded separators") {
                 check(capturePostIds("https://x.com/a/status/910031516746514432/video/1?a=b") == listOf("910031516746514432"))
                 check(capturePostIds("https://twitter.com%2Fa%2Fstatus%2F910031516746514432") == listOf("910031516746514432"))
@@ -216,6 +216,76 @@ class RegressionInstrumentation : Instrumentation() {
                     val obj = JSONObject(c.getString(0)); check(obj.getString("gender")=="G" && obj.getString("style")=="R" && !obj.getBoolean("favorite"))
                 } } }
                 check(downloadDirectory(ctx).path == repo.localMediaDir().path)
+            }
+            test("SHA256 merges bytes and records, preserves labels, survives repeated scans") {
+                val isolation = File(root,"dedup").apply { mkdirs() }
+                val dbFile = File(isolation,"dedup.db")
+                val dedupRepo = NativeRepository(ctx,rules,posts,File(isolation,"folders.json"),dbFile)
+                val files = listOf("one.mp4","two.mp4","three.mp4").map { File(isolation,it) }
+                files[0].writeText("same content"); files[1].writeText("same content"); files[2].writeText("different content")
+                fun put(id: Int,file: File,favorite: Boolean,gender: String?,table: String) {
+                    val obj=JSONObject().put("id",id).put("path",file.path).put("category","V").put("favorite",favorite)
+                        .put("gender",gender).put("style","R").put("author_name","Fixture author")
+                    dedupRepo.openDb().use { db -> db.execSQL("INSERT INTO $table(id,path,payload) VALUES(?,?,?)",arrayOf<Any>(id,file.path,obj.toString())) }
+                }
+                put(1,files[0],false,null,"local_media"); put(2,files[1],true,"G","auto_media");put(3,files[2],false,"B","local_media")
+                check(contentSha256(files[0])==contentSha256(files[1]))
+                val merged=dedupRepo.deduplicateMedia()
+                check(merged.filesDeleted==1 && merged.bytesSaved==12L)
+                check(files.take(2).count { it.exists() }==1 && files[2].isFile)
+                val loaded=dedupRepo.loadMedia()
+                check(loaded.size==2 && loaded.count { it.favorite && it.gender=="G" && it.metadataPending }==1)
+                check(dedupRepo.deduplicateMedia().filesDeleted==0)
+                dedupRepo.openDb().use { db ->
+                    check(db.rawQuery("SELECT COUNT(*) FROM media_content",null).use { it.moveToFirst();it.getInt(0) }==2)
+                    check(db.rawQuery("PRAGMA integrity_check",null).use { it.moveToFirst();it.getString(0) }=="ok")
+                }
+                check(File(dbFile.parentFile,dbFile.name+".before-sha256.bak").isFile)
+                // Same size/timestamp cache is never enough to delete data.
+                val canonical=loaded.first { it.favorite }
+                val renamed=File(isolation,"renamed.mp4");File(canonical.path).renameTo(renamed)
+                put(4,renamed,false,null,"local_media")
+                dedupRepo.deduplicateMedia()
+                check(dedupRepo.loadMedia().any { it.path==renamed.path && it.favorite && it.gender=="G" })
+                // Repeat download reuses the keeper; equal filenames with
+                // different bytes never overwrite existing media.
+                val staging=File(isolation,".staging.mp4").apply { writeText("same content") }
+                val reused=dedupRepo.adoptDownload(staging,File(isolation,"preferred.mp4"))
+                check(reused.path==renamed.path && !staging.exists())
+                val conflicting=File(isolation,".different.mp4").apply { writeText("changed bytes") }
+                val separate=dedupRepo.adoptDownload(conflicting,renamed)
+                check(separate.path!=renamed.path && renamed.readText()=="same content" && separate.readText()=="changed bytes")
+                // Duplicate page inside a gallery must not remove unique pages.
+                val pageA=File(isolation,"gallery_p0.png").apply { writeText("page A") }
+                val pageB=File(isolation,"gallery_p1.png").apply { writeText("page B") }
+                val copyA=File(isolation,"copy.png").apply { writeText("page A") }
+                val galleryObj=JSONObject().put("id",20).put("path",pageA.path).put("category","P").put("gallery",JSONArray(listOf(pageA.path,pageB.path))).put("favorite",true)
+                dedupRepo.openDb().use { db -> db.execSQL("INSERT INTO auto_media VALUES(?,?,?)",arrayOf<Any>(20,pageA.path,galleryObj.toString())) }
+                put(21,copyA,false,null,"local_media")
+                dedupRepo.deduplicateMedia()
+                check(pageB.isFile && listOf(pageA,copyA).count { it.exists() }==1)
+                dedupRepo.openDb().use { db -> check(db.rawQuery("SELECT COUNT(*) FROM media_content",null).use { it.moveToFirst();it.getInt(0) }==4) }
+                // Reuse a hash-cache fingerprint but alter the bytes: full
+                // verification must abort before rewriting rows or deleting.
+                val staleA=File(isolation,"stale-a.mp4").apply { writeText("first bytes") }
+                val staleB=File(isolation,"stale-b.mp4").apply { writeText("other bytes") }
+                put(30,staleA,false,null,"local_media");put(31,staleB,false,null,"local_media")
+                dedupRepo.deduplicateMedia()
+                val before=dedupRepo.loadMedia().size
+                dedupRepo.openDb().use { db -> db.execSQL("UPDATE content_hash_cache SET sha256=? WHERE path=?",arrayOf(contentSha256(staleA),staleB.path)) }
+                check(runCatching { dedupRepo.deduplicateMedia() }.isFailure)
+                check(staleA.isFile && staleB.isFile && dedupRepo.loadMedia().size==before)
+                dedupRepo.openDb().use { db -> db.execSQL("DELETE FROM content_hash_cache") }
+                val missing=File(isolation,"missing-gallery.png")
+                val partial=JSONObject().put("id",40).put("path",pageB.path).put("gallery",JSONArray(listOf(pageB.path,missing.path))).put("category","P").put("favorite",true)
+                dedupRepo.openDb().use { db -> db.execSQL("INSERT INTO auto_media VALUES(?,?,?)",arrayOf<Any>(40,pageB.path,partial.toString())) }
+                dedupRepo.deduplicateMedia()
+                dedupRepo.openDb().use { db -> db.rawQuery("SELECT payload FROM auto_media WHERE path=?",arrayOf(missing.path)).use { c ->
+                    check(c.moveToFirst() && JSONObject(c.getString(0)).getBoolean("favorite"))
+                } }
+
+
+
             }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")

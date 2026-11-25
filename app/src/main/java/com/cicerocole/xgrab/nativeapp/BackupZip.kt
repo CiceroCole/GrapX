@@ -129,6 +129,7 @@ object BackupZip {
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
             }
+            repo.normalizeContentIfEnabled()
             return restored
         } finally { temp.deleteRecursively() }
     }

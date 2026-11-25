@@ -220,7 +220,7 @@ class NativeRepository(
         val matcher = GalleryMatcher(groupStore.load())
         val grouped = LinkedHashMap<String, MutableList<NativeMedia>>()
         for (item in input) {
-            val key = if (item.category == "P") matcher.key(item.path) else null
+            val key = if (item.category == "P") item.collectionKey?.let { "collection|" + it } ?: matcher.key(item.path) else null
             grouped.getOrPut(key ?: "file|" + item.path) { ArrayList() }.add(item)
         }
         return grouped.values.map { group ->
@@ -265,7 +265,7 @@ class NativeRepository(
     private fun importSignature(): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         fun add(value: String) { digest.update(value.toByteArray()); digest.update(0.toByte()) }
-        add("name-parser-v2")
+        add("content-sha256-v1")
         for (config in listOf(syncFile, groupStore.file, postStore.file)) add(if(config.isFile) config.readText() else "missing:" + config.path)
         val roots = (readFolders().map { it.path } + localMediaDir()).distinctBy { it.absolutePath }
         for (root in roots) {
@@ -289,6 +289,7 @@ class NativeRepository(
         val localAdded = scanLocalMedia()
         val count = scanConfiguredFolders()
         val updated = enrichExistingMetadata()
+        if(prefs.getBoolean("content_dedup", true)) deduplicateMedia()
         NativeDiag.log(activity, "catalog.sync.done", "local_added=$localAdded metadata_updated=$updated auto_groups=$count")
         count
     }
@@ -348,7 +349,7 @@ class NativeRepository(
             db.beginTransaction()
             try {
                 root.walkTopDown().onEnter { it == root || !it.name.startsWith(".") }
-                    .filter { it.isFile && mediaExt(it.name) in MEDIA_EXT && it.absolutePath !in known }
+                    .filter { it.isFile && !it.name.startsWith(".") && mediaExt(it.name) in MEDIA_EXT && it.absolutePath !in known }
                     .forEach { file ->
                         val path = file.absolutePath
                         var id = stableMediaId(path)
@@ -388,7 +389,7 @@ class NativeRepository(
                 .onEnter { dir ->
                     dir == spec.path || (!dir.name.startsWith(".") && (spec.recursive || dir.parentFile == spec.path))
                 }
-                .filter { it.isFile && mediaExt(it.name) in MEDIA_EXT }
+                .filter { it.isFile && !it.name.startsWith(".") && mediaExt(it.name) in MEDIA_EXT }
                 .forEach { file ->
                     if (nested.none { file.absolutePath.startsWith(it + "/") }) files.add(file)
                 }
@@ -483,7 +484,7 @@ class NativeRepository(
         return groups.size
     }
 
-    fun addDownloadedPost(post: XPost, files: List<File>): Boolean {
+    fun addDownloadedPost(post: XPost, files: List<File>): Boolean = synchronized(scanLock) {
         require(files.size == post.media.size && files.all { it.isFile && it.length() > 0L }) { "下载文件缺失，无法入库" }
         val images = files.indices.filter { post.media[it].category == "P" }
         var success = true
@@ -491,7 +492,50 @@ class NativeRepository(
         for (i in files.indices.filter { post.media[it].category != "P" }) {
             success = storeDownloadedGroup(post.copy(media = listOf(post.media[i])), listOf(files[i])) && success
         }
-        return success
+        if(success && prefs.getBoolean("content_dedup", true)) deduplicateMedia()
+        success
+    }
+
+    fun normalizeContentIfEnabled() {
+        if(prefs.getBoolean("content_dedup", true)) deduplicateMedia()
+    }
+
+    fun deduplicateMedia(): DedupResult = synchronized(scanLock) {
+        // Keep one schema/metadata snapshot before the first destructive merge.
+        val backup = File(dbFile().parentFile, dbFile().name + ".before-sha256.bak")
+        openDb().use { db ->
+            if(!backup.exists()) {
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use { it.moveToFirst() }
+                val temporary = File(backup.parentFile, backup.name + ".part")
+                dbFile().copyTo(temporary, overwrite = true)
+                check(temporary.renameTo(backup)) { "去重前数据库备份失败" }
+            }
+            val result = ContentDeduplicator(db).run()
+            NativeDiag.log(activity,"content.dedup.done","merged=${result.recordsMerged} files=${result.filesDeleted} bytes=${result.bytesSaved}")
+            result
+        }
+    }
+
+    internal fun adoptDownload(staging: File, preferred: File): File = synchronized(scanLock) {
+        val hash = contentSha256(staging)
+        val canonical = openDb().use { db ->
+            val exists = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='media_content'",null).use { it.moveToFirst() }
+            if(exists) db.rawQuery("SELECT path FROM media_content WHERE sha256=?",arrayOf(hash)).use { c -> if(c.moveToFirst()) File(c.getString(0)) else null } else null
+        }
+        if(canonical != null && canonical.isFile && contentSha256(canonical)==hash) {
+            staging.delete()
+            return@synchronized canonical
+        }
+        var target = preferred
+        if(target.exists()) {
+            if(contentSha256(target)==hash) { staging.delete(); return@synchronized target }
+            target = File(preferred.parentFile,preferred.nameWithoutExtension + "_" + hash + "." + preferred.extension)
+        }
+        if(target.exists()) {
+            check(contentSha256(target)==hash) { "目标文件内容冲突" }
+            staging.delete()
+        } else check(staging.renameTo(target)) { "下载文件保存失败" }
+        target
     }
 
     private fun storeDownloadedGroup(post: XPost, usable: List<File>): Boolean {
@@ -525,7 +569,7 @@ class NativeRepository(
         return try {
             db.rawQuery("SELECT payload FROM auto_media WHERE id=?", arrayOf(mediaId.toString())).use { c -> if (c.moveToFirst()) {
                 val old = JSONObject(c.getString(0))
-                for (key in listOf("favorite", "gender", "style", "created_at")) if (old.has(key)) obj.put(key, old.get(key))
+                for (key in listOf("favorite", "gender", "style", "created_at", "collection_key", "text", "author_name", "author_id", "post_id", "post_url")) if (!old.isNull(key) && old.optString(key).isNotBlank()) obj.put(key, old.get(key))
             } }
             val values = android.content.ContentValues().apply {
                 put("id", mediaId)
@@ -635,6 +679,8 @@ class NativeRepository(
             duration = o.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0.0 },
             postUrl = o.optText("post_url"),
             createdAt = parseCreatedAt(o, path),
+            collectionKey = o.optText("collection_key"),
+            metadataPending = o.optString("metadata_status") == "pending",
         )
     }.getOrNull()
 }

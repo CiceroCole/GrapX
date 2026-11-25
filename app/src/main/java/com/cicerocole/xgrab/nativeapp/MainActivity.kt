@@ -79,6 +79,8 @@ data class NativeMedia(
     val duration: Double? = null,
     val postUrl: String? = null,
     val createdAt: Long = 0L,
+    val collectionKey: String? = null,
+    val metadataPending: Boolean = false,
 ) {
     val isVideo get() = ext in setOf("mp4", "mov", "webm", "mkv", "m4v", "ts")
     val isAudio get() = ext in setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus")
@@ -1084,6 +1086,7 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
         }
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp).clickable(onClick = onDetail)) {
             Text(item.author ?: "未知作者", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(onClick = onAuthor))
+            if(item.metadataPending) Text("资料待补全", color = Color(0xFFF5C451), fontSize = 10.sp)
             Text(currentLabel, color = Color(0xFFB9C1CD), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.gallery.size > 1) {
                 Text((galleryIndex + 1).toString() + " / " + item.gallery.size, color = Color(0xFF7F8794), fontSize = 10.sp)
