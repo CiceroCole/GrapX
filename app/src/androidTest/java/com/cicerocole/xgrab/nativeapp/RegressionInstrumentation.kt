@@ -366,6 +366,72 @@ class RegressionInstrumentation : Instrumentation() {
                 check(extRepo.loadMedia().none { it.path==gallery.path })
                 ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
             }
+            test("Literal field templates, optional segments and validation") {
+                val template="{作者昵称}_@{作者账号}_{帖子ID}[_p{页码}].{扩展名}"
+                val result=ImportTemplates.parse(template,"作者_@some_user_123456_p12.mp4")
+                check(result.matched && result.values["author_id"]=="some_user" && result.values["media_index"]=="12")
+                check(ImportTemplates.parse(template,"作者_@some_user_123456.mp4").matched)
+                check(ImportTemplates.parse("literal.+({帖子ID}).{扩展名}","literal.+(123).png").matched)
+                check(!ImportTemplates.parse("literal.+({帖子ID}).{扩展名}","literalABC(123).png").matched)
+                check(ImportTemplates.validationError("{未知}")!=null)
+                check(ImportTemplates.validationError("{作者账号}{帖子ID}")!=null)
+                check(ImportTemplates.validationError("[{页码}")!=null)
+                check(ImportTemplates.validationError("{帖子ID}_{帖子ID}")!=null)
+                check(!ImportTemplates.parse("{帖子ID}.{扩展名}","not-an-id.png").matched)
+            }
+            test("Sample-driven suggestions reject mismatched links and isolate gallery tokens") {
+                val box=File(root,"wizard-samples").apply { mkdirs() }
+                val x=File(box,"Sample_@handle_910031516746514499_p0.mp4").apply { writeText("x sample") }
+                val base=SyncConfig("wizard","Wizard",box.path,true,true,"","suffix","_p\\d+$","",sourceApp="x",wizardVersion=1)
+                val suggestion=ImportTemplates.suggest(base,x,"https://x.com/handle/status/910031516746514499")
+                check(suggestion.config.mediaTemplates["V"]?.enabled==true)
+                val fields=ImportAnalysis.apply(suggestion.config,x,JSONObject())
+                check(fields.fields["post_id"]=="910031516746514499" && fields.fields["author_id"]=="handle")
+                check(runCatching { ImportTemplates.suggest(base,x,"https://x.com/handle/status/123456") }.isFailure)
+                check(runCatching { ImportTemplates.suggest(base,x,"https://evil.test/status/910031516746514499") }.isFailure)
+                val pixiv=File(box,"Artwork_123456789_p2.jpg").apply { writeText("shaft sample") }
+                val shaft=ImportTemplates.suggest(base.copy(sourceApp="shaft"),pixiv,"https://www.pixiv.net/artworks/123456789")
+                check(ImportAnalysis.apply(shaft.config,pixiv,JSONObject()).fields["post_id"]=="123456789")
+                val eh=File(box,"4230104-Gallery title").apply { mkdirs() }
+                val page=File(eh,"00000001.webp").apply { writeText("gallery page") }
+                File(eh,".ehviewer").writeText("VERSION\n20260101\n4230104\n012345abcd\n")
+                val ehConfig=ImportTemplates.suggest(base.copy(sourceApp="ehviewer"),eh,"https://e-hentai.org/g/4230104/012345abcd/").config
+                check(!ehConfig.postUrlTemplate.contains("012345abcd"))
+                check(ImportAnalysis.apply(ehConfig,page,JSONObject()).fields["post_url"]=="https://e-hentai.org/g/4230104/012345abcd/")
+                val other=File(box,"4230105-Other gallery").apply { mkdirs() }
+                val otherPage=File(other,"00000001.webp").apply { writeText("other") }
+                check(ImportAnalysis.apply(ehConfig,otherPage,JSONObject()).fields["post_url"]==null)
+            }
+            test("Wizard persistence and preview agree with real scanner; disabled types stay empty") {
+                val box=File(root,"wizard-scanner").apply { mkdirs() }
+                val wizardCtx=object: ContextWrapper(ctx) {
+                    override fun getFilesDir(): File=box
+                    override fun getDatabasePath(name: String): File=File(box,name)
+                }
+                val imports=File(box,"imports").apply { mkdirs() }
+                File(imports,"Alice_123456_p0.png").writeText("wizard image 0")
+                File(imports,"Alice_123456_p1.png").writeText("wizard image 1")
+                val video=File(imports,"Alice_789012.mp4").apply { writeText("wizard video") }
+                val config=SyncConfig("new-wizard","New wizard",imports.path,true,true,"","suffix","_p\\d+$","https://example.test/post/{post_id}",
+                    sourceApp="generic",wizardVersion=1,mediaTemplates=mapOf("P" to MediaTemplate(true,"{作者昵称}_{帖子ID}[_p{页码}].{扩展名}"),"V" to MediaTemplate(false,"{作者昵称}_{帖子ID}.{扩展名}")))
+                val store=SyncConfigStore(File(box,"folders.json"));store.save(listOf(config));check(store.load().single()==config)
+                val preview=ImportAnalysis.preview(config)
+                check(preview.size==3 && preview.count { it.matched }==2 && preview.single { it.file==video }.fields.isEmpty())
+                val repository=NativeRepository(wizardCtx,rules,posts,store.file)
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",true).commit()
+                repository.scanAutoInclude()
+                val loaded=repository.loadMedia()
+                val gallery=loaded.single { it.category=="P" }
+                check(gallery.gallery.size==2 && gallery.author=="Alice" && gallery.postUrl=="https://example.test/post/123456")
+                check(loaded.single { it.path==video.path }.author==null && loaded.single { it.path==video.path }.postUrl==null)
+                repository.updateMediaMeta(gallery,"G","C",true)
+                repository.scanAutoInclude()
+                check(repository.loadMedia().single { it.category=="P" }.favorite)
+                val existing=JSONObject().put("author_name","Manual author").put("text","Manual text")
+                ImportAnalysis.apply(config,File(imports,"Alice_123456_p0.png"),existing)
+                check(existing.getString("author_name")=="Manual author" && existing.getString("text")=="Manual text")
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }

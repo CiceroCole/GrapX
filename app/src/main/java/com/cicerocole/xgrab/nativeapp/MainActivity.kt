@@ -1523,20 +1523,7 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = { syncFolders = syncStore.addPreset("preset-pixiv") },
-                    modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 2.dp),
-                ) { Text("+ Pixiv", fontSize = 11.sp) }
-                OutlinedButton(
-                    onClick = { syncFolders = syncStore.addPreset("preset-ehviewer") },
-                    modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 2.dp),
-                ) { Text("+ EhViewer", fontSize = 11.sp) }
-                OutlinedButton(
-                    onClick = { syncFolders = syncStore.addPreset("preset-shaft") },
-                    modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 2.dp),
-                ) { Text("+ Shaft", fontSize = 11.sp) }
-            }
+
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = {
@@ -1544,6 +1531,8 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                         id = "custom-" + System.currentTimeMillis(),
                         name = "",
                         path = "",
+                        sourceApp = "generic",
+                        wizardVersion = 1,
                         enabled = true,
                         recursive = true,
                         rule = "",
@@ -1553,11 +1542,11 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
                     )
                 },
                 modifier = Modifier.fillMaxWidth().height(40.dp),
-            ) { Text("+ 自定义导入目录", fontSize = 11.sp) }
+            ) { Text("+ 添加导入 · 配置向导", fontSize = 11.sp) }
         }
 
         Spacer(Modifier.height(12.dp))
-        SettingsCard("媒体分析", "作品集分组与原帖解析规则；自动导入只负责目录。") {
+        SettingsCard("高级媒体分析", "旧版分组与原帖规则；常用配置请使用上方自动导入向导。") {
             Text("作品集分组规则", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             groupRules.forEach { rule ->
@@ -1688,48 +1677,11 @@ fun SettingsScreen(repo: NativeRepository, cookies: CookieStore, count: Int, onC
     }
 
     editingFolder?.let { folder ->
-        var name by remember(folder.id) { mutableStateOf(folder.name) }
-        var path by remember(folder.id) { mutableStateOf(folder.path) }
-        var rule by remember(folder.id) { mutableStateOf(folder.rule) }
-        var groupMode by remember(folder.id) { mutableStateOf(folder.groupMode) }
-        var suffix by remember(folder.id) { mutableStateOf(folder.suffixPattern) }
-        var postUrl by remember(folder.id) { mutableStateOf(folder.postUrlTemplate) }
-        var sourceApp by remember(folder.id) { mutableStateOf(folder.sourceApp) }
-        AlertDialog(
-            onDismissRequest = { editingFolder = null },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank() && path.isNotBlank(), onClick = {
-                    val target = File(path.trim())
-                    if (!target.isDirectory) target.mkdirs()
-                    syncFolders = syncStore.update(folder.copy(name = name.trim(), path = path.trim(), rule = rule, groupMode = groupMode, suffixPattern = suffix, postUrlTemplate = postUrl, sourceApp = sourceApp))
-                    editingFolder = null
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { editingFolder = null }) { Text("取消") } },
-            title = { Text(if (folder.id.startsWith("custom-")) "新建自定义导入" else "编辑自动导入") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("目录绝对路径") }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("/storage/emulated/0/Download/...") })
-                    Text("来源应用", color = Color(0xFF9AA3B2), fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("auto" to "自动", "x" to "X", "shaft" to "Shaft", "ehviewer" to "EhViewer").forEach { (value, label) ->
-                            TextButton(onClick = { sourceApp = value }) { Text(label, color = if (sourceApp == value) Color.White else Color.Gray, fontSize = 11.sp) }
-                        }
-                    }
-                    Text("分组方式", color = Color(0xFF9AA3B2), fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("file" to "单文件", "suffix" to "多P", "folder" to "文件夹", "rules" to "已有规则").forEach { (value, label) ->
-                            TextButton(onClick = { groupMode = value }) { Text(label, color = if (groupMode == value) Color.White else Color.Gray, fontSize = 11.sp) }
-                        }
-                    }
-                    if (groupMode == "suffix") OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("多P后缀正则") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = rule, onValueChange = { rule = it }, label = { Text("文件名解析正则") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = postUrl, onValueChange = { postUrl = it }, label = { Text("原帖链接模板") }, modifier = Modifier.fillMaxWidth())
-                    Text("正则可捕获 author_name、author_id、post_id、title；链接模板支持 {post_id} 或 {pid}。仅扫描原目录，媒体不复制到 .media。", color = Color(0xFF7F8794), fontSize = 10.sp)
-                }
-            },
-        )
+        ImportWizard(folder, repo.localMediaDir(), onDismiss = { editingFolder = null }, onSave = { updated ->
+            syncFolders = syncStore.update(updated)
+            editingFolder = null
+            message = "导入配置已保存；扫描后生效"
+        })
     }
 
     editingGroupRule?.let { rule ->

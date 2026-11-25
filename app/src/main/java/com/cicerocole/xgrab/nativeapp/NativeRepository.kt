@@ -53,15 +53,12 @@ class NativeRepository(
     private val databaseOverride: File? = null,
 ) {
     companion object { private val scanLock = Any() }
-    private data class FolderSpec(
-        val path: File,
-        val recursive: Boolean,
-        val groupMode: String,
-        val suffix: String,
-        val rule: String = "",
-        val template: String = "",
-        val sourceApp: String = "auto",
-    )
+    private data class FolderSpec(val path: File, val config: SyncConfig) {
+        val recursive get() = config.recursive
+        val groupMode get() = config.groupMode
+        val suffix get() = config.suffixPattern
+        val sourceApp get() = config.sourceApp
+    }
 
     private val prefs = activity.getSharedPreferences("xgrab.storage", Context.MODE_PRIVATE)
 
@@ -184,16 +181,12 @@ class NativeRepository(
                     }
                 }
                 if (!root.isDirectory) continue
-                val mode = o.optString("groupMode").ifBlank {
-                    "rules"
-                }
-                val suffix = o.optString("suffixPattern").ifBlank { "_p\\d+$" }
-                out.add(FolderSpec(root, o.optBoolean("recursive", true), mode, suffix, o.optString("rule"), o.optString("postUrlTemplate"), o.optString("sourceApp", "auto")))
+                out.add(FolderSpec(root, parseSyncConfig(o, i).copy(path = root.path)))
             }
         }
         if (out.isEmpty() && !config.isFile) {
             val root = File(storageRoot(), ".auto_include")
-            if (root.isDirectory) out.add(FolderSpec(root, true, "rules", "_p\\d+$"))
+            if (root.isDirectory) out.add(FolderSpec(root, SyncConfig("auto-include", "自动导入", root.path, true, true, "", "rules", "_p\\d+$", "")))
         }
         return out
     }
@@ -259,7 +252,7 @@ class NativeRepository(
                         val raw = c.getString(1)
                         val obj = JSONObject(raw)
                         val path = obj.getString("path")
-                        if (obj.optString("metadata_origin") != "capture" && obj.optString("source_kind") != "download") {
+                        if (obj.optString("metadata_origin") != "capture" && obj.optString("source_kind") != "download" && obj.optInt("import_wizard_version") == 0) {
                             applyNameMetadata(obj, path)
                             if (obj.optString("source_kind").isBlank()) obj.put("source_kind", if (path.startsWith(localMediaDir().path + "/")) "legacy_unknown" else "external_import")
                         }
@@ -344,7 +337,7 @@ class NativeRepository(
                 }
             for (file in files) {
                 specs[file.absolutePath] = spec
-                val key = if (mediaKind(mediaExt(file.name)) == "P") ExternalImportRules.groupKey(file.absolutePath, spec.groupMode, spec.suffix, matcher) else null
+                val key = if (mediaKind(mediaExt(file.name)) == "P") ImportAnalysis.groupKey(spec.config, file, matcher) else null
                 groups.getOrPut(key ?: "file|" + file.absolutePath) { ArrayList() }.add(file)
             }
         }
@@ -361,7 +354,13 @@ class NativeRepository(
             } }
             val scanned = HashSet<String>()
             for (groupFiles in groups.values) {
-                groupFiles.sortWith(compareBy<File> { galleryPageNumber(it.absolutePath) }.thenBy { it.name })
+                groupFiles.sortWith(compareBy<File> {
+                    val config = specs.getValue(it.path).config
+                    if (config.wizardVersion > 0) {
+                        val fields = ImportAnalysis.apply(config, it, JSONObject()).fields
+                        fields["media_index"]?.toIntOrNull() ?: galleryPageNumber(it.path)
+                    } else galleryPageNumber(it.path)
+                }.thenBy { it.name })
                 val first = groupFiles.first()
                 val path = first.absolutePath
                 val spec = specs.getValue(path)
@@ -377,9 +376,10 @@ class NativeRepository(
                     put("origin", "external_import")
                     put("source_kind", "external_import")
                     put("source_app", spec.sourceApp)
+                    put("import_wizard_version", spec.config.wizardVersion)
                     put("import_root", spec.path.absolutePath)
-                    if (spec.groupMode != "rules" && optString("collection_key").isBlank()) put("collection_key", ExternalImportRules.groupKey(path, spec.groupMode, spec.suffix, matcher) ?: "external-file|$path")
-                    put("media_index", 0)
+                    if (spec.groupMode != "rules" && optString("collection_key").isBlank()) put("collection_key", ImportAnalysis.groupKey(spec.config, first, matcher) ?: "external-file|$path")
+                    if (!has("media_index") && spec.config.wizardVersion == 0) put("media_index", 0)
                     put("path", path)
                     put("uri", Uri.fromFile(first).toString())
                     put("filename", first.name)
@@ -396,8 +396,10 @@ class NativeRepository(
                     put("local", true)
                     if (!has("created_at")) put("created_at", first.lastModified().takeIf { it > 0L } ?: now)
                 }
-                if (obj.optString("metadata_origin") != "capture") ExternalImportRules.apply(obj, path, spec.rule, spec.template, spec.sourceApp)
-                if (obj.optString("metadata_origin") != "capture") applyNameMetadata(obj, path)
+                if (obj.optString("metadata_origin") != "capture") {
+                    ImportAnalysis.apply(spec.config, first, obj)
+                    if (spec.config.wizardVersion == 0) applyNameMetadata(obj, path)
+                }
                 val values = android.content.ContentValues().apply {
                     put("id", id)
                     put("path", path)

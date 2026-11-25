@@ -16,10 +16,14 @@ data class SyncConfig(
     val suffixPattern: String,
     val postUrlTemplate: String,
     val sourceApp: String = "auto",
+    val wizardVersion: Int = 0,
+    val mediaTemplates: Map<String, MediaTemplate> = emptyMap(),
+    val folderTemplate: String = "",
+    val sampleLink: String = "",
+    val samplePath: String = "",
 )
 
-class SyncConfigStore {
-    val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/sync-folders.json")
+class SyncConfigStore(val file: File = File(Environment.getExternalStorageDirectory(), "Download/xgrab/sync-folders.json")) {
 
     fun load(): MutableList<SyncConfig> {
         val out = ArrayList<SyncConfig>()
@@ -29,20 +33,7 @@ class SyncConfigStore {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     out.add(
-                        SyncConfig(
-                            id = o.optString("id", "folder-" + i),
-                            name = o.optString("name", o.optString("path")),
-                            path = o.optString("path"),
-                            enabled = o.optBoolean("enabled", true),
-                            recursive = o.optBoolean("recursive", true),
-                            rule = o.optString("rule"),
-                            groupMode = o.optString("groupMode").ifBlank {
-                                if (o.optString("path").endsWith(".auto_include")) "suffix" else "file"
-                            },
-                            suffixPattern = o.optString("suffixPattern").ifBlank { "_p\\d+$" },
-                            postUrlTemplate = o.optString("postUrlTemplate"),
-                            sourceApp = o.optString("sourceApp", "auto"),
-                        )
+                        parseSyncConfig(o, i)
                     )
                 }
             }
@@ -71,6 +62,13 @@ class SyncConfigStore {
                 put("suffixPattern", item.suffixPattern)
                 put("postUrlTemplate", item.postUrlTemplate)
                 put("sourceApp", item.sourceApp)
+                put("wizardVersion", item.wizardVersion)
+                val templates = JSONObject()
+                item.mediaTemplates.forEach { (kind, template) -> templates.put(kind, JSONObject().put("enabled", template.enabled).put("text", template.text)) }
+                put("mediaTemplates", templates)
+                put("folderTemplate", item.folderTemplate)
+                put("sampleLink", item.sampleLink)
+                put("samplePath", item.samplePath)
                 put("createdAt", "2026-01-01T00:00:00.000Z")
             })
         }
@@ -118,4 +116,17 @@ class SyncConfigStore {
         save(items)
         return items
     }
+}
+
+internal fun parseSyncConfig(o: JSONObject, index: Int = 0): SyncConfig {
+    val templates = o.optJSONObject("mediaTemplates")
+    return SyncConfig(
+        id = o.optString("id", "folder-$index"), name = o.optString("name", o.optString("path")),
+        path = o.optString("path"), enabled = o.optBoolean("enabled", true), recursive = o.optBoolean("recursive", true),
+        rule = o.optString("rule"), groupMode = o.optString("groupMode").ifBlank { "rules" },
+        suffixPattern = o.optString("suffixPattern").ifBlank { "_p\\d+$" }, postUrlTemplate = o.optString("postUrlTemplate"),
+        sourceApp = o.optString("sourceApp", "auto"), wizardVersion = o.optInt("wizardVersion", 0),
+        mediaTemplates = listOf("P", "V", "A").mapNotNull { kind -> templates?.optJSONObject(kind)?.let { kind to MediaTemplate(it.optBoolean("enabled"), it.optString("text")) } }.toMap(),
+        folderTemplate = o.optString("folderTemplate"), sampleLink = o.optString("sampleLink"), samplePath = o.optString("samplePath"),
+    )
 }
