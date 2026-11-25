@@ -997,7 +997,7 @@ fun PlayerScreen(
         if (target in group.indices) scope.launch { pager.animateScrollToPage(group[target]) }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        VerticalPager(state = pager, beyondViewportPageCount = 0, modifier = Modifier.fillMaxSize()) { page ->
+        VerticalPager(state = pager, beyondViewportPageCount = 1, key = { items[it].id }, modifier = Modifier.fillMaxSize()) { page ->
             val original = items.getOrNull(page) ?: return@VerticalPager
             val item = overrides[original.id] ?: original
             fun save(gender: String?, style: String?, favorite: Boolean?) {
@@ -1084,7 +1084,7 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
     } else Modifier
     Box(Modifier.fillMaxSize().then(swipe), contentAlignment = Alignment.Center) {
         when {
-            item.isVideo -> if (active) VideoView(item, onDoubleTap = onFavorite) else Thumb(item.path, true, Modifier.fillMaxSize())
+            item.isVideo -> VideoView(item, active = active, onDoubleTap = onFavorite)
             item.isAudio -> if (active) AudioPlayer(item) else Text("♪", color = Color.White, fontSize = 72.sp)
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
             else -> LocalImage(item.path, Modifier.fillMaxSize(), ContentScale.Crop)
@@ -1152,15 +1152,29 @@ fun shareFiles(context: android.content.Context, files: List<File>) {
     }
 }
 
+// All calls run on the UI thread. Neighbor preparation never grants playback.
+private object PlaybackFocus {
+    private var current: ExoPlayer? = null
+    fun activate(player: ExoPlayer) {
+        if(current !== player) current?.pause()
+        current = player
+        player.play()
+    }
+    fun pause(player: ExoPlayer) {
+        player.pause()
+        if(current === player) current = null
+    }
+}
+
 @Composable
 private fun PlaybackLifecycle(player: ExoPlayer) {
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(player, owner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) PlaybackFocus.pause(player)
         }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); player.pause(); player.release() }
+        onDispose { owner.lifecycle.removeObserver(observer); PlaybackFocus.pause(player); player.release() }
     }
 }
 
@@ -1177,13 +1191,13 @@ fun AudioPlayer(item: NativeMedia, active: Boolean = true) {
     var playing by remember { mutableStateOf(false) }
     PlaybackLifecycle(player)
     LaunchedEffect(active, player) {
-        if (active) { player.play(); playing = true } else { player.pause(); playing = false }
+        if (active) { PlaybackFocus.activate(player); playing = true } else { PlaybackFocus.pause(player); playing = false }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("♪", color = Color(0xFF4DA3FF), fontSize = 72.sp)
         Text(item.displayTitle, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
         TextButton(onClick = {
-            if (player.isPlaying) { player.pause(); playing = false } else { player.play(); playing = true }
+            if (player.isPlaying) { PlaybackFocus.pause(player); playing = false } else { PlaybackFocus.activate(player); playing = true }
         }) { Text(if (playing) "暂停" else "播放", color = Color(0xFF4DA3FF)) }
     }
 }
@@ -1246,7 +1260,17 @@ fun VideoView(item: NativeMedia, active: Boolean = true, onDoubleTap: () -> Unit
         }
     }
     PlaybackLifecycle(player)
-    LaunchedEffect(active, player) { if (active) player.play() else player.pause() }
+    LaunchedEffect(active, player) {
+        if(active) PlaybackFocus.activate(player) else PlaybackFocus.pause(player)
+    }
+    var firstFrame by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onRenderedFirstFrame() { firstFrame = true }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     var playing by remember(player) { mutableStateOf(false) }
     var position by remember(player) { mutableLongStateOf(0L) }
     var duration by remember(player) { mutableLongStateOf(0L) }
@@ -1261,25 +1285,39 @@ fun VideoView(item: NativeMedia, active: Boolean = true, onDoubleTap: () -> Unit
             kotlinx.coroutines.delay(200)
         }
     }
+    var revealVideo by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(active, firstFrame, playing) {
+        if(!active) revealVideo = false
+        else if(firstFrame && playing && !revealVideo) {
+            // Media3 can report first frame before TextureView has composited
+            // it. Keep the poster through that handoff, including preloaded pages.
+            withFrameNanos { }
+            withFrameNanos { }
+            kotlinx.coroutines.delay(100)
+            revealVideo = true
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply {
+            factory = { ctx -> (android.view.LayoutInflater.from(ctx)
+                .inflate(R.layout.playback_video_view, null, false) as PlayerView).apply {
                 this.player = player
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                useController = false
             } },
             update = { view -> view.player = player; view.useController = false },
             modifier = Modifier.fillMaxSize(),
         )
-        Box(Modifier.fillMaxSize().pointerInput(player) {
+        // Cover the new texture until its first decoded frame is available.
+        // The same thumbnail is used while dragging, so there is no black gap.
+        if(!revealVideo) Thumb(item.path, true, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().pointerInput(player, active) {
             detectTapGestures(
-                onTap = { if(player.playWhenReady) player.pause() else player.play() },
+                onTap = { if(active) { if(player.playWhenReady) PlaybackFocus.pause(player) else PlaybackFocus.activate(player) } },
                 onDoubleTap = { doubleTap() },
             )
         })
-        if(!playing) Text("▶", color = Color.White.copy(alpha = 0.7f), fontSize = 54.sp,
+        if(active && revealVideo && !playing) Text("▶", color = Color.White.copy(alpha = 0.7f), fontSize = 54.sp,
             modifier = Modifier.align(Alignment.Center))
-        Slider(
+        if(active) Slider(
             value = if(seeking) seekPosition else if(duration > 0) position.toFloat() / duration else 0f,
             onValueChange = { seeking = true; seekPosition = it },
             onValueChangeFinished = { player.seekTo((duration * seekPosition).toLong()); seeking = false },
