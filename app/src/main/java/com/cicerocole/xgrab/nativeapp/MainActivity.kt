@@ -85,6 +85,7 @@ data class NativeMedia(
     val createdAt: Long = 0L,
     val collectionKey: String? = null,
     val collectionOrder: Int? = null,
+    val collectionOrderFromTemplate: Boolean = false,
     val sourceKind: String = "legacy_unknown",
     val metadataPending: Boolean = false,
 ) {

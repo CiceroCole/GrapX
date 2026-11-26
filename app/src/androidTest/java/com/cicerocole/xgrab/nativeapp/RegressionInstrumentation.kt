@@ -485,6 +485,35 @@ class RegressionInstrumentation : Instrumentation() {
                 }
                 ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
             }
+            test("Gallery numeric pages repair legacy lexical ranks and survive rescan") {
+                val names=listOf("p1.jpg","p11.jpg","p19.jpg","p2.jpg","p20.jpg","p29.jpg","p3.jpg","p10.jpg")
+                check(sortedGallery(names)==listOf("p1.jpg","p2.jpg","p3.jpg","p10.jpg","p11.jpg","p19.jpg","p20.jpg","p29.jpg"))
+                check(sortedGallery(listOf("page11.jpg","page2.jpg","page1.jpg"))==listOf("page1.jpg","page2.jpg","page11.jpg"))
+                check(sortedGallery(listOf("work_p10 (copy).png","work_p2 (copy).png","work_p1 (copy).png")).map(::galleryPageNumber)==listOf(1,2,10))
+                check(sortedGallery(listOf("00011.webp","00002.webp","00001.webp"))==listOf("00001.webp","00002.webp","00011.webp"))
+                check(naturalMediaCompare("9999999999999999999999999999_p2","9999999999999999999999999999_p11")<0)
+                val box=File(root,"page-sort").apply { mkdirs() }
+                val config=File(box,"folders.json")
+                val sortCtx=object: ContextWrapper(ctx) {
+                    override fun getFilesDir(): File=box
+                    override fun getDatabasePath(name: String): File=File(box,name)
+                }
+                val isolated=NativeRepository(sortCtx,rules,posts,config,File(box,"catalog.db"))
+                val pages=names.mapIndexed { i,n -> File(box,n).apply { writeText("sort page $i") } }
+                isolated.openDb().use { db -> pages.forEachIndexed { i,f ->
+                    val obj=JSONObject().put("id",i+1).put("path",f.path).put("category","P").put("collection_key","page-fixture").put("collection_order",i).put("favorite",true).put("gender","G").put("style","C")
+                    db.execSQL("INSERT INTO auto_media VALUES(?,?,?)",arrayOf<Any>(i+1,f.path,obj.toString()))
+                } }
+                val expected=listOf(1,2,3,10,11,19,20,29)
+                check(isolated.loadMedia().single().gallery.map(::galleryPageNumber)==expected)
+                config.writeText(JSONArray().put(JSONObject().put("path",box.path).put("enabled",true).put("groupMode","folder")).toString())
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",true).commit()
+                isolated.scanAutoInclude()
+                val reloaded=isolated.loadMedia().single()
+                check(reloaded.gallery.map(::galleryPageNumber)==expected && reloaded.favorite && reloaded.gender=="G" && reloaded.style=="C")
+                isolated.scanAutoInclude();check(isolated.loadMedia().single().gallery.map(::galleryPageNumber)==expected)
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }

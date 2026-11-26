@@ -163,7 +163,41 @@ class GalleryMatcher(rules: List<GroupRule>) {
     }
 }
 
-private val pageSuffix = Regex("""_p(\d+)(?:_[^/]*)?$""", RegexOption.IGNORE_CASE)
-fun galleryPageNumber(path: String): Int = pageSuffix.find(File(path).nameWithoutExtension)?.groupValues?.get(1)?.toIntOrNull()
-    ?: File(path).nameWithoutExtension.toIntOrNull() ?: 0
-fun sortedGallery(paths: List<String>): List<String> = paths.distinct().sortedWith(compareBy<String> { galleryPageNumber(it) }.thenBy { it })
+private val pageSuffix = Regex("""(?:^|[_\s-])p(\d+)(?=$|[_\s.()\[\]-])""", RegexOption.IGNORE_CASE)
+fun explicitGalleryPage(path: String): Int? = pageSuffix.findAll(File(path).nameWithoutExtension).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+    ?: File(path).nameWithoutExtension.toIntOrNull()
+fun galleryPageNumber(path: String): Int = explicitGalleryPage(path) ?: 0
+
+/** Compare digit runs by magnitude, without parsing potentially huge post IDs. */
+internal fun naturalMediaCompare(left: String, right: String): Int {
+    var a = 0; var b = 0
+    while (a < left.length && b < right.length) {
+        if (left[a].isDigit() && right[b].isDigit()) {
+            val startA = a; val startB = b
+            while (a < left.length && left[a].isDigit()) a++
+            while (b < right.length && right[b].isDigit()) b++
+            val numberA = left.substring(startA, a).trimStart('0').ifEmpty { "0" }
+            val numberB = right.substring(startB, b).trimStart('0').ifEmpty { "0" }
+            val size = numberA.length.compareTo(numberB.length)
+            if (size != 0) return size
+            val value = numberA.compareTo(numberB)
+            if (value != 0) return value
+        } else {
+            val value = left[a].lowercaseChar().compareTo(right[b].lowercaseChar())
+            if (value != 0) return value
+            a++; b++
+        }
+    }
+    return (left.length - a).compareTo(right.length - b).takeIf { it != 0 } ?: left.compareTo(right)
+}
+
+internal fun galleryPathComparator(orders: Map<String, Int> = emptyMap(), templatePaths: Set<String> = emptySet()): Comparator<String> = Comparator { a, b ->
+    // Old libraries may contain zero or lexically-generated collection_order.
+    // Recognizable page filenames repair that order immediately when loading.
+    fun order(path: String): Int = if (path in templatePaths) orders[path] ?: galleryPageNumber(path)
+        else explicitGalleryPage(path) ?: orders[path] ?: 0
+    order(a).compareTo(order(b)).takeIf { it != 0 }
+        ?: naturalMediaCompare(File(a).name, File(b).name).takeIf { it != 0 }
+        ?: a.compareTo(b)
+}
+fun sortedGallery(paths: List<String>): List<String> = paths.distinct().sortedWith(galleryPathComparator())

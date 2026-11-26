@@ -158,8 +158,9 @@ class NativeRepository(
         }
         return grouped.values.map { group ->
             val pageOrder = group.filter { it.collectionOrder != null }.associate { it.path to it.collectionOrder!! }
+            val templatePaths = group.filter { it.collectionOrderFromTemplate }.map { it.path }.toSet()
             val paths = group.flatMap { it.gallery.ifEmpty { listOf(it.path) } }.distinct()
-                .sortedWith(compareBy<String> { pageOrder[it] ?: galleryPageNumber(it) }.thenBy { it })
+                .sortedWith(galleryPathComparator(pageOrder, templatePaths))
             val first = group.firstOrNull { it.path == paths.first() } ?: group.first()
             if (first.category != "P" || paths.size <= 1) first
             else first.copy(gallery = paths, favorite = group.any { it.favorite })
@@ -362,7 +363,7 @@ class NativeRepository(
                         val fields = ImportAnalysis.apply(config, it, JSONObject()).fields
                         fields["media_index"]?.toIntOrNull() ?: galleryPageNumber(it.path)
                     } else galleryPageNumber(it.path)
-                }.thenBy { it.name })
+                }.thenComparator { a, b -> naturalMediaCompare(a.name, b.name) })
                 val first = groupFiles.first()
                 val path = first.absolutePath
                 val spec = specs.getValue(path)
@@ -655,6 +656,7 @@ class NativeRepository(
             collectionKey = o.optText("collection_key"),
             sourceKind = o.optString("source_kind", "legacy_unknown"),
             collectionOrder = if (o.isNull("collection_order")) null else o.optInt("collection_order"),
+            collectionOrderFromTemplate = o.optString("collection_order_source") == "template",
             metadataPending = o.optString("metadata_status") == "pending",
         )
     }.getOrNull()

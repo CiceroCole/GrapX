@@ -101,6 +101,8 @@ internal class ContentDeduplicator(private val db: SQLiteDatabase) {
             val parentPaths = paths(keep.row.payload)
             if(parentPaths.size > 1) obj.put("collection_key",keep.row.payload.optString("collection_key").ifBlank { keep.row.table+"|"+keep.row.id })
             if(parentPaths.size > 1) obj.put("collection_order", if (keep.row.payload.optInt("import_wizard_version") > 0) keep.index else galleryPageNumber(keep.path))
+            if(parentPaths.size > 1 && keep.row.payload.optInt("import_wizard_version") > 0 && !keep.row.payload.isNull("field_sources") &&
+                keep.row.payload.optJSONObject("field_sources")?.has("media_index") == true) obj.put("collection_order_source", "template")
             obj.put("id",id).put("path",keep.path).put("uri",Uri.fromFile(file).toString())
                 .put("filename",file.name).put("ext",mediaExt(keep.path)).put("category",mediaKind(mediaExt(keep.path)))
                 .put("sha256",hash).put("gallery",JSONArray()).put("size",file.length())
