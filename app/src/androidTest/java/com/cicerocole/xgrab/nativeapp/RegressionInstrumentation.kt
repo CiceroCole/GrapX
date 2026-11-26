@@ -432,6 +432,59 @@ class RegressionInstrumentation : Instrumentation() {
                 check(existing.getString("author_name")=="Manual author" && existing.getString("text")=="Manual text")
                 ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
             }
+            test("Uncategorized session freezes membership until filter changes") {
+                val first=repo.loadMedia(validate=false).first().copy(id=990001,category="V",gender=null,style=null,createdAt=2)
+                val second=first.copy(id=990002,createdAt=1)
+                val session=PlaybackSession()
+                val filter=PlayFilter(mode="uncategorized",randomSeed=0)
+                val before=session.resolve(listOf(first,second),filter)
+                check(before.map { it.id }==listOf(first.id,second.id))
+                val complete=first.copy(gender="G",style="R")
+                val still=session.resolve(listOf(complete,second),filter)
+                check(still.map { it.id }==before.map { it.id } && still.first().style=="R")
+                check(session.resolve(listOf(complete.copy(style="C"),second),filter).first().style=="C")
+                check(session.resolve(listOf(complete,second),filter.copy(category="V")).map { it.id }==listOf(second.id))
+                check(session.resolve(listOf(complete),filter.copy(category="V")).isEmpty())
+            }
+            test("Whole gallery delete removes every page row and excludes external originals") {
+                val box=File(root,"gallery-delete").apply { mkdirs() }
+                val deleteCtx=object: ContextWrapper(ctx) {
+                    override fun getFilesDir(): File=box
+                    override fun getDatabasePath(name: String): File=File(box,name)
+                }
+                val config=File(box,"folders.json")
+                val repository=NativeRepository(deleteCtx,rules,posts,config)
+                val outside=File(box,"external").apply { mkdirs() }
+                val externalPages=(0..2).map { File(outside,"Artwork_123456789_p$it.png").apply { writeText("external page $it") } }
+                config.writeText(JSONArray().put(JSONObject().put("path",outside.path).put("enabled",true).put("groupMode","suffix").put("suffixPattern","_p\\d+$")).toString())
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",true).commit()
+                repository.scanAutoInclude()
+                val ext=repository.loadMedia().single()
+                check(ext.gallery.size==3)
+                repository.deleteMedia(ext)
+                check(externalPages.all { it.isFile })
+                repository.scanAutoInclude();check(repository.loadMedia().isEmpty())
+                val inside=repository.localMediaDir().apply { mkdirs() }
+                val pages=(0..2).map { File(inside,"own_p$it.png").apply { writeText("download page $it") } }
+                val post=XPost("777777","Gallery","gallery","post",pages.map { XMedia("unused","P","png") })
+                repository.addDownloadedPost(post,pages)
+                val gallery=repository.loadMedia().single()
+                check(gallery.gallery.size==3)
+                // Targeted writes must preserve both fields through sequential partial edits.
+                repository.updateMediaMeta(gallery,"B",null,null)
+                repository.updateMediaMeta(gallery,"G",null,null)
+                repository.updateMediaMeta(gallery,null,"R",null)
+                repository.updateMediaMeta(gallery,null,"C",true)
+                check(repository.loadMedia().single().let { it.gender=="G" && it.style=="C" && it.favorite })
+                repository.deleteMedia(gallery)
+                check(pages.none { it.exists() })
+                repository.scanAutoInclude();check(repository.loadMedia().isEmpty())
+                repository.openDb().use { db ->
+                    for (table in listOf("local_media","auto_media","media_content")) check(db.rawQuery("SELECT COUNT(*) FROM $table",null).use { it.moveToFirst();it.getInt(0) }==0)
+                    check(db.rawQuery("PRAGMA integrity_check",null).use { it.moveToFirst();it.getString(0) }=="ok")
+                }
+                ctx.getSharedPreferences("xgrab.storage",0).edit().putBoolean("content_dedup",false).commit()
+            }
             test("Diagnostic JSON escaping") {
                 NativeDiag.log(ctx,"test","line1\n\"line2\"")
                 File(root,"xgrab-diag.jsonl").readLines().forEach { JSONObject(it) }

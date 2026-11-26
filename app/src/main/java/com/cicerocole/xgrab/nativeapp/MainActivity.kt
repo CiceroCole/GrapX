@@ -29,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -125,12 +127,12 @@ private fun decodeThumb(path: String, video: Boolean): Bitmap? {
 }
 
 @Composable
-fun Thumb(path: String, video: Boolean, modifier: Modifier) {
+fun Thumb(path: String, video: Boolean, modifier: Modifier, scale: ContentScale = ContentScale.Crop) {
     val bitmap by produceState<Bitmap?>(initialValue = thumbCache.get(path), path) {
         value = withContext(Dispatchers.IO) { decodeThumb(path, video) }
     }
     Box(modifier.background(Color(0xFF17171D)), contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale) }
             ?: Text(if (video) "▶" else "…", color = Color(0xFF4DA3FF), fontSize = 28.sp)
     }
 }
@@ -177,9 +179,16 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
             WindowCompat.setDecorFitsSystemWindows(activity.window, true)
         }
     }
-    BackHandler(enabled = tab == 2) { tab = 1 }
     val repo = remember { NativeRepository(activity.applicationContext) }
     val cookies = remember { CookieStore(activity.applicationContext) }
+    val edits = remember { kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED) }
+    LaunchedEffect(Unit) {
+        for (edit in edits) {
+            runCatching { withContext(Dispatchers.IO) { edit() } }.onFailure {
+                android.widget.Toast.makeText(activity, "分类保存失败：${it.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var reloadKey by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         val queue = CaptureQueue(activity)
@@ -237,8 +246,22 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
     }
     val sharedPrefs = remember { PlaybackPrefs(activity) }
     var sharedFilter by remember { mutableStateOf(sharedPrefs.load()) }
+    val playbackSession = remember { PlaybackSession() }
+    val playbackItems = remember(items, sharedFilter) { playbackSession.resolve(items, sharedFilter) }
+    var currentPlaybackId by remember { mutableStateOf<Long?>(sharedPrefs.lastId().takeIf { it != 0L }) }
+    var libraryTarget by remember { mutableStateOf<Long?>(null) }
+    val libraryGridState = rememberLazyGridState()
+    val libraryListState = rememberLazyListState()
+    fun exitPlayback() { libraryTarget = currentPlaybackId; tab = 1 }
+    fun classify(item: NativeMedia, gender: String?, style: String?, favorite: Boolean?) {
+        val latest = items.firstOrNull { it.id == item.id } ?: item
+        val updated = latest.copy(gender = gender ?: latest.gender, style = style ?: latest.style, favorite = favorite ?: latest.favorite)
+        items = items.map { if (it.id == updated.id) updated else it }
+        edits.trySend { repo.updateMediaMeta(item, gender, style, favorite); Unit }
+    }
     fun setSharedFilter(next: PlayFilter) {
         val value = if (next.mode == "random" && sharedFilter.mode != "random") next.copy(randomSeed = System.nanoTime()) else next
+        if (sharedFilter != value) { currentPlaybackId = null; playTarget = null; libraryTarget = null }
         sharedFilter = value
         sharedPrefs.save(value)
     }
@@ -250,7 +273,7 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
             Row(Modifier.fillMaxWidth().background(Color(0xFF0D0D10)).navigationBarsPadding().height(52.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 listOf("采集", "媒体", "播放", "设置").forEachIndexed { index, label ->
-                    Column(Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
+                    Column(Modifier.weight(1f).fillMaxHeight().clickable { if (tab == 2 && index == 1) exitPlayback() else tab = index },
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Text(label, color = if(index == tab) Color.White else Color(0xFFAAAAAF),
                             fontSize = 15.sp, fontWeight = if(index == tab) FontWeight.Bold else FontWeight.Normal)
@@ -263,9 +286,14 @@ fun XgrabApp(activity: Activity, initialCapture: String = "") {
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> CaptureScreen(repo, cookies, initialCapture) { reloadKey++ }
-                1 -> MediaGrid(items, loading, error, repo, sharedFilter, { setSharedFilter(it) }, { reloadKey++ }) { item -> setSharedFilter(PlayFilter(order = sharedFilter.order)); playTarget = item.id; tab = 2 }
-                2 -> PlaybackTab(items, repo, sharedFilter, { setSharedFilter(it) }, initialId = playTarget, onTargetConsumed = { playTarget = null }, onExit = { tab = 1 },
-                    onMediaUpdated = { updated -> items = items.map { if (it.id == updated.id) updated else it } }) { reloadKey++ }
+                1 -> MediaGrid(items, loading, error, repo, sharedFilter, { setSharedFilter(it) }, { reloadKey++ },
+                    targetId = libraryTarget, gridState = libraryGridState, listState = libraryListState) { item ->
+                    playTarget = item.id; currentPlaybackId = item.id; tab = 2
+                }
+                2 -> PlaybackTab(playbackItems, repo, sharedFilter, { setSharedFilter(it) }, initialId = playTarget ?: currentPlaybackId,
+                    onTargetConsumed = { playTarget = null }, onExit = { exitPlayback() },
+                    onPageChanged = { currentPlaybackId = it; sharedPrefs.saveLastId(it) }, onClassify = ::classify,
+                    allItems = items) { reloadKey++ }
                 else -> SettingsScreen(repo, cookies, items.size) { reloadKey++ }
             }
         }
@@ -456,6 +484,9 @@ fun MediaGrid(
     filter: PlayFilter,
     onFilterChange: (PlayFilter) -> Unit,
     onChanged: () -> Unit,
+    targetId: Long? = null,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     onOpen: (NativeMedia) -> Unit,
 ) {
     val context = LocalContext.current
@@ -471,7 +502,15 @@ fun MediaGrid(
     var filtersExpanded by remember { mutableStateOf(false) }
     val selectedItems = items.filter { it.id in selected }
 
-    val shown = remember(items, filter) { filteredForPlayback(items, filter) }
+    val shown = remember(items, filter, targetId) {
+        val filtered = filteredForPlayback(items, filter)
+        val anchor = items.firstOrNull { it.id == targetId }
+        if (anchor != null && filtered.none { it.id == targetId }) listOf(anchor) + filtered else filtered
+    }
+    LaunchedEffect(targetId, listMode, shown.map { it.id }) {
+        val index = shown.indexOfFirst { it.id == targetId }
+        if (index >= 0) { if (listMode) listState.scrollToItem(index) else gridState.scrollToItem(index) }
+    }
 
     fun toggle(item: NativeMedia) {
         selected = if (item.id in selected) selected - item.id else selected + item.id
@@ -563,8 +602,8 @@ fun MediaGrid(
         Box(Modifier.weight(1f)) {
             if (loading) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             else if (error != null) Text("读取失败：" + error, color = Color(0xFFFF6B6B), modifier = Modifier.padding(16.dp))
-            else if (listMode) LazyColumn(contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(shown) { item ->
+            else if (listMode) LazyColumn(state = listState, contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(shown, key = { it.id }) { item ->
                     val isSelected = item.id in selected
                     Row(
                         Modifier.fillMaxWidth()
@@ -587,8 +626,8 @@ fun MediaGrid(
                         if (!selecting) Text("›", color = Color(0xFF9AA3B2), fontSize = 22.sp)
                     }
                 }
-            } else LazyVerticalGrid(columns = GridCells.Fixed(3), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(shown) { _, item ->
+            } else LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(3), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(shown, key = { _, item -> item.id }) { _, item ->
                     val isSelected = item.id in selected
                     Column(
                         Modifier.combinedClickable(
@@ -674,7 +713,7 @@ fun MediaGrid(
             text = { Text("下载目录中的媒体将删除记录和文件；外部媒体仅移除索引，保留原文件。", color = Color(0xFFB9C1CD), fontSize = 12.sp) },
             confirmButton = {
                 TextButton(onClick = {
-                    val ids = selectedItems.map { it.id }
+                    val ids = selectedItems
                     showDelete = false
                     scope.launch {
                         withContext(Dispatchers.IO) { ids.forEach { repo.deleteMedia(it) } }
@@ -767,15 +806,15 @@ fun PlaybackTab(
     initialId: Long? = null,
     onTargetConsumed: () -> Unit = {},
     onExit: () -> Unit = {},
-    onMediaUpdated: (NativeMedia) -> Unit = {},
+    onPageChanged: (Long) -> Unit = {},
+    onClassify: (NativeMedia, String?, String?, Boolean?) -> Unit = { _, _, _, _ -> },
+    allItems: List<NativeMedia> = items,
     onChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val prefs = remember { PlaybackPrefs(context) }
     var showFilter by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<NativeMedia?>(null) }
     var authorPage by remember { mutableStateOf<String?>(null) }
-    var startId by remember(filter) { mutableStateOf<Long?>(null) }
     var targetId by remember(filter) { mutableStateOf<Long?>(initialId) }
     LaunchedEffect(initialId) {
         if (initialId != null) {
@@ -783,15 +822,10 @@ fun PlaybackTab(
             onTargetConsumed()
         }
     }
-    val filtered = remember(items, filter) { filteredForPlayback(items, filter) }
-    val initial = filtered.indexOfFirst { it.id == (startId ?: targetId) }.coerceAtLeast(0)
-    if (authorPage != null) {
-        AuthorPage(authorPage!!, items, onBack = { authorPage = null }) { item ->
-            onFilterChange(filter.copy(author = item.author))
-            startId = item.id
-            authorPage = null
-        }
-        return
+    val filtered = items
+    val initial = filtered.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+    BackHandler {
+        when { authorPage != null -> authorPage = null; detail != null -> detail = null; showFilter -> showFilter = false; else -> onExit() }
     }
     Box(Modifier.fillMaxSize()) {
         if (filtered.isEmpty()) {
@@ -820,14 +854,20 @@ fun PlaybackTab(
                             repo,
                             embedded = true,
                             showHeader = false,
-                            onAuthor = { author -> authorPage = author; onFilterChange(filter.copy(author = author)) },
+                            onAuthor = { author -> authorPage = author },
                             onDetail = { detail = it },
-                            onPageChange = { prefs.saveLastId(it) },
-                            onMediaUpdated = onMediaUpdated,
-                            playbackEnabled = detail == null && !showFilter,
+                            onPageChange = { onPageChanged(it) },
+                            onClassify = onClassify,
+                            playbackEnabled = detail == null && !showFilter && authorPage == null,
                         ) { }
                     }
                 }
+            }
+        }
+        if (authorPage != null) Box(Modifier.fillMaxSize().zIndex(3f)) {
+            AuthorPage(authorPage!!, allItems, onBack = { authorPage = null }) { item ->
+                if (filtered.any { it.id == item.id }) { targetId = item.id; onPageChanged(item.id) }
+                authorPage = null
             }
         }
         if (showFilter) {
@@ -890,16 +930,14 @@ fun PlaybackTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("B" to "B", "G" to "G").forEach { (v, l) ->
                             FilterChip(selected = item.gender == v, onClick = {
-                                runCatching { repo.updateMeta(item.id, v, item.style, null) }
+                                onClassify(item, v, null, null)
                                 detail = item.copy(gender = v)
-                                onChanged()
                             }, label = { Text(l) })
                         }
                         if (item.category != "A") listOf("R" to "R", "C" to "C").forEach { (v, l) ->
                             FilterChip(selected = item.style == v, onClick = {
-                                runCatching { repo.updateMeta(item.id, item.gender, v, null) }
+                                onClassify(item, null, v, null)
                                 detail = item.copy(style = v)
-                                onChanged()
                             }, label = { Text(l) })
                         }
                     }
@@ -916,7 +954,7 @@ fun PlaybackTab(
             confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } },
             dismissButton = {
                 TextButton(onClick = {
-                    if (runCatching { repo.deleteMedia(item.id) }.getOrDefault(false)) {
+                    if (runCatching { repo.deleteMedia(item) }.getOrDefault(false)) {
                         detail = null
                         onChanged()
                     }
@@ -961,15 +999,15 @@ fun PlayerScreen(
     onPageChange: (Long) -> Unit = {},
     showHeader: Boolean = true,
     playbackEnabled: Boolean = true,
-    onMediaUpdated: (NativeMedia) -> Unit = {},
+    onClassify: (NativeMedia, String?, String?, Boolean?) -> Unit = { _, _, _, _ -> },
     onClose: () -> Unit,
 ) {
     if (items.isEmpty()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有媒体") }; return }
     val pager = rememberPagerState(initialPage = initial.coerceIn(0, items.lastIndex)) { items.size }
-    LaunchedEffect(pager.currentPage) { items.getOrNull(pager.currentPage)?.let { onPageChange(it.id) } }
+    LaunchedEffect(initial) { if (pager.currentPage != initial) pager.scrollToPage(initial.coerceIn(0, items.lastIndex)) }
+    LaunchedEffect(pager.settledPage, items.map { it.id }) { items.getOrNull(pager.settledPage)?.let { onPageChange(it.id) } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var overrides by remember { mutableStateOf<Map<Long, NativeMedia>>(emptyMap()) }
     var localAuthor by remember { mutableStateOf<String?>(null) }
     var localDetail by remember { mutableStateOf<NativeMedia?>(null) }
     if (localAuthor != null) {
@@ -994,21 +1032,8 @@ fun PlayerScreen(
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VerticalPager(state = pager, beyondViewportPageCount = 1, key = { items[it].id }, modifier = Modifier.fillMaxSize()) { page ->
-            val original = items.getOrNull(page) ?: return@VerticalPager
-            val item = overrides[original.id] ?: original
-            fun save(gender: String?, style: String?, favorite: Boolean?) {
-                scope.launch {
-                    try {
-                        val updated = withContext(Dispatchers.IO) { repo.updateMediaMeta(item, gender, style, favorite) }
-                        overrides = overrides + (item.id to updated)
-                        onMediaUpdated(updated)
-                    } catch (e: kotlinx.coroutines.CancellationException) { throw e
-                    } catch (e: Exception) {
-                        NativeDiag.failure(context, "media.classify.failed", e)
-                        android.widget.Toast.makeText(context, "分类保存失败：" + e.message, android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
+            val item = items.getOrNull(page) ?: return@VerticalPager
+            fun save(gender: String?, style: String?, favorite: Boolean?) { onClassify(item, gender, style, favorite) }
             MediaPage(
                 item = item,
                 active = playbackEnabled && pager.settledPage == page && localDetail == null,
@@ -1083,7 +1108,7 @@ fun MediaPage(item: NativeMedia, active: Boolean = true, onFavorite: () -> Unit 
             item.isVideo -> VideoView(item, active = active, onDoubleTap = onFavorite)
             item.isAudio -> if (active) AudioPlayer(item) else Text("♪", color = Color.White, fontSize = 72.sp)
             item.gallery.size > 1 -> GalleryImage(item.gallery) { galleryIndex = it }
-            else -> LocalImage(item.path, Modifier.fillMaxSize(), ContentScale.Crop)
+            else -> LocalImage(item.path, Modifier.fillMaxSize(), ContentScale.Fit)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(210.dp)
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x88000000)))))
@@ -1235,7 +1260,7 @@ fun GalleryImage(gallery: List<String>, onPageChange: (Int) -> Unit = {}) {
             )
         },
     ) {
-        LocalImage(gallery[page.coerceIn(0, gallery.lastIndex)], Modifier.fillMaxSize(), ContentScale.Crop)
+        LocalImage(gallery[page.coerceIn(0, gallery.lastIndex)], Modifier.fillMaxSize(), ContentScale.Fit)
         Text(
             (page + 1).toString() + " / " + gallery.size,
             color = Color.White,
@@ -1305,7 +1330,7 @@ fun VideoView(item: NativeMedia, active: Boolean = true, onDoubleTap: () -> Unit
         )
         // Cover the new texture until its first decoded frame is available.
         // The same thumbnail is used while dragging, so there is no black gap.
-        if(!revealVideo) Thumb(item.path, true, Modifier.fillMaxSize())
+        if(!revealVideo) Thumb(item.path, true, Modifier.fillMaxSize(), ContentScale.Fit)
         Box(Modifier.fillMaxSize().pointerInput(player, active) {
             detectTapGestures(
                 onTap = { if(active) { if(player.playWhenReady) PlaybackFocus.pause(player) else PlaybackFocus.activate(player) } },

@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     app:surface_type="texture_view"
-    app:resize_mode="zoom"
+    app:resize_mode="fit"
     app:use_controller="false"
     app:keep_content_on_player_reset="true"
     app:shutter_background_color="@android:color/transparent" />

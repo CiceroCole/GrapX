@@ -130,6 +130,8 @@ class NativeRepository(
         db.execSQL("CREATE TABLE IF NOT EXISTS auto_media (id INTEGER PRIMARY KEY, path TEXT NOT NULL, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS local_media_path ON local_media(path)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS auto_media_path ON auto_media(path)")
         return db
     }
 
@@ -550,7 +552,8 @@ class NativeRepository(
             try {
                 for (table in listOf("local_media", "auto_media")) {
                     val updates = ArrayList<Pair<Long, String>>()
-                    db.rawQuery("SELECT id,payload FROM $table", null).use { c -> while (c.moveToNext()) {
+                    val members = paths.toList()
+                    for (chunk in members.chunked(400)) db.rawQuery("SELECT id,payload FROM $table WHERE path IN (${chunk.joinToString(",") { "?" }})", chunk.toTypedArray()).use { c -> while (c.moveToNext()) {
                         val obj = JSONObject(c.getString(1))
                         val pages = obj.optJSONArray("gallery")
                         val matches = obj.optString("path") in paths ||
@@ -572,29 +575,42 @@ class NativeRepository(
         item.copy(gender = gender ?: item.gender, style = style ?: item.style, favorite = favorite ?: item.favorite)
     }
 
-    fun deleteMedia(id: Long): Boolean {
-        val db = openDb()
-        val paths = HashSet<String>()
-        try {
-            for (table in listOf("local_media", "auto_media")) {
-                db.rawQuery("SELECT payload FROM " + table + " WHERE id=?", arrayOf(id.toString())).use { c ->
-                    if (c.moveToFirst()) {
-                        val obj = JSONObject(c.getString(0))
-                        paths.add(obj.getString("path"))
-                        obj.optJSONArray("gallery")?.let { pages -> for(i in 0 until pages.length()) paths.add(pages.getString(i)) }
+    fun deleteMedia(id: Long): Boolean = synchronized(scanLock) {
+        val item = loadMedia(validate = false).firstOrNull { it.id == id } ?: return@synchronized false
+        deleteMedia(item)
+    }
+
+    fun deleteMedia(item: NativeMedia): Boolean = synchronized(scanLock) {
+        val paths = (item.gallery + item.path).toMutableSet()
+        val managed = localMediaDir().canonicalPath + "/"
+        openDb().use { db ->
+            db.beginTransaction()
+            try {
+                for (table in listOf("local_media", "auto_media")) {
+                    for (chunk in paths.toList().chunked(400)) {
+                        val marks = chunk.joinToString(",") { "?" }
+                        val ids = ArrayList<Long>()
+                        db.rawQuery("SELECT id,payload FROM $table WHERE path IN ($marks)", chunk.toTypedArray()).use { c -> while(c.moveToNext()) {
+                            ids.add(c.getLong(0))
+                            val obj = JSONObject(c.getString(1))
+                            obj.optJSONArray("gallery")?.let { pages -> for(i in 0 until pages.length()) paths.add(pages.getString(i)) }
+                        } }
+                        for (id in ids) {
+                            db.delete(table, "id=?", arrayOf(id.toString()))
+                            db.delete("moves", "id=?", arrayOf(id.toString()))
+                        }
                     }
                 }
-                db.delete(table, "id=?", arrayOf(id.toString()))
-            }
-            db.delete("moves", "id=?", arrayOf(id.toString()))
-            for (path in paths) if (!File(path).canonicalPath.startsWith(localMediaDir().canonicalPath + "/")) {
-                db.execSQL("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)", arrayOf("excluded-import|$path", "1"))
-            }
-        } finally { db.close() }
-        paths.forEach { path ->
-            if (File(path).canonicalPath.startsWith(localMediaDir().canonicalPath + "/")) runCatching { File(path).delete() }
+                for (path in paths) {
+                    if (!File(path).canonicalPath.startsWith(managed)) db.execSQL("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)", arrayOf("excluded-import|$path", "1"))
+                    if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE name='media_content'", null).use { it.moveToFirst() }) db.delete("media_content", "path=?", arrayOf(path))
+                    if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE name='content_hash_cache'", null).use { it.moveToFirst() }) db.delete("content_hash_cache", "path=?", arrayOf(path))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
         }
-        return true
+        for (path in paths) if (File(path).canonicalPath.startsWith(managed)) check(!File(path).exists() || File(path).delete()) { "文件删除失败：${File(path).name}" }
+        true
     }
 
     private fun parseCreatedAt(o: JSONObject, path: String): Long {
